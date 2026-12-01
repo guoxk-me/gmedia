@@ -2,10 +2,9 @@ node_modules
 dist
 .turbo
 .vite
-.vitepress/cache
-.vitepress/dist
-src/.vitepress/cache
-src/.vitepress/dist
+**/.vitepress/cache/
 *.tsbuildinfo
 pnpm-debug.log*
 *.local
+test-results/
+playwright-report/

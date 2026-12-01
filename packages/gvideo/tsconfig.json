@@ -1,6 +1,7 @@
 {
   "extends": "@guoxk/gvideo-typescript-config/library",
   "compilerOptions": {
+    "types": ["node"],
     "outDir": "dist",
     "rootDir": "src"
   },

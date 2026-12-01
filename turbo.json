@@ -1,18 +1,26 @@
 {
   "$schema": "https://turbo.build/schema.json",
   "tasks": {
-    "transit": {
-      "dependsOn": ["^transit"]
-    },
     "build": {
       "dependsOn": ["^build"],
       "outputs": ["dist/**", "src/.vitepress/dist/**"]
     },
     "typecheck": {
-      "dependsOn": ["transit"],
+      "dependsOn": ["^build"],
       "outputs": []
     },
+    "test": {
+      "dependsOn": ["build"],
+      "outputs": []
+    },
+    "lint": { "outputs": [] },
     "dev": {
+      "dependsOn": ["^build"],
+      "cache": false,
+      "persistent": true
+    },
+    "@guoxk/gvideo#dev": {
+      "dependsOn": ["build"],
       "cache": false,
       "persistent": true
     },

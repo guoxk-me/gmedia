@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import VideoCanvasDemo from '@guoxk/gvideo-examples/VideoCanvasDemo.vue'
+import AdaptiveVideoDemo from '@guoxk/gvideo-examples/AdaptiveVideoDemo.vue'
 </script>
 
 # 视频帧抽取
 
-这个 example 使用 `@guoxk/gvideo` 加载本地视频，读取元信息，并把指定时间点的视频帧绘制到 Canvas。
+选择本地视频即可读取尺寸与时长。点击播放查看连续画面，或拖动时间轴检查指定时刻的帧。文件在浏览器内处理。
 
 <ClientOnly>
   <VideoCanvasDemo />
+  <AdaptiveVideoDemo />
 </ClientOnly>

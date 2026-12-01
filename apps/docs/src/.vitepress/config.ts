@@ -1,7 +1,9 @@
 import { defineConfig } from 'vitepress'
+import { fileURLToPath } from 'node:url'
 
 export default defineConfig({
   title: 'gvideo',
+  vite: { publicDir: fileURLToPath(new URL('../../../../packages/gvideo-examples/public', import.meta.url)) },
   description: 'Independent video processing library for browser applications.',
   lang: 'zh-CN',
   cleanUrls: true,
@@ -19,6 +21,7 @@ export default defineConfig({
           items: [
             { text: '介绍', link: '/guide/' },
             { text: '快速开始', link: '/guide/getting-started' },
+            { text: '自适应流与播放列表', link: '/guide/adaptive-playback' },
             { text: '架构分层', link: '/guide/architecture' }
           ]
         }

@@ -1,45 +1,39 @@
 # gvideo
 
-`gvideo` 是一个面向浏览器的视频处理库，目标是专注处理视频画面、帧、渲染、元信息与后续视频处理能力。它和 `gaudio` 是同级库：`gaudio` 专注音频，`gvideo` 专注视频，上层播放器再组合两者完成音视频同步。
+面向浏览器的视频播放与帧绘制库。通过 `VideoPlayer` 加载 URL 或本地文件，控制播放、读取元信息，并将指定时刻的解码画面绘制到 Canvas。`gvideo` 可以独立使用，也可以由上层播放器和 `gaudio` 组合。默认静音，音频时钟由应用选择。
 
-## 定位
+## 开始使用
 
-- 独立的视频处理库，不强依赖音频模块。
-- 先提供稳定的视频加载、元信息读取、seek、帧绘制和 Canvas 渲染能力。
-- 后续扩展到帧提取、缩略图、滤镜、裁剪、转码适配、WebCodecs/MSE/HLS 等能力。
-- 文档、示例和核心库统一放在 Turborepo monorepo 中演进。
-
-## Monorepo 结构
-
-```txt
-apps/
-  docs/       # VitePress 文档站，内嵌 example 模块
-  example/    # Vite + Vue 3 独立 demo 应用
-packages/
-  gvideo/             # 核心视频处理库
-  gvideo-examples/    # docs 和 example 复用的 Vue 示例组件
-  typescript-config/  # workspace 共享 TypeScript 配置
-```
-
-## 常用命令
+核心包提供 ESM、CommonJS 和 TypeScript 类型声明。安装本地构建产物和调用示例见[核心包 README](./packages/gvideo/README.md)。
 
 ```bash
-pnpm install
-pnpm dev
-pnpm docs:dev
+pnpm install --frozen-lockfile
 pnpm example:dev
-pnpm typecheck
-pnpm build
 ```
 
-## 当前能力
+选择本地视频即可查看分辨率与时长、播放或暂停、切换静音，以及拖动时间轴预览帧。使用 `pnpm docs:dev` 可运行带交互示例的文档站。
 
-- `GVideoController.createDetached()` 创建视频处理实例。
-- `load(source)` 加载视频源并读取元信息。
-- `seek(seconds)` 跳转到指定时间。
-- `drawToCanvas(canvas)` 将当前帧绘制到 Canvas。
-- `destroy()` 释放视频元素和资源引用。
+示例页还提供本地 HLS 和 DASH 测试流，两者复用同一段 8 秒视频的两档分辨率。可以观察分片加载、切换清晰度，并恢复自动选轨。各子入口的依赖和浏览器限制见[流媒体播放指南](./apps/docs/src/guide/adaptive-playback.md)。
 
-## 开发计划
+## 仓库结构
 
-开发路线见 [DEVELOPMENT_PLAN.md](./DEVELOPMENT_PLAN.md)。
+| 目录 | 用途 |
+| --- | --- |
+| `packages/gvideo` | 浏览器视频内核、协议适配器接口和 Canvas 2D 渲染 |
+| `packages/gvideo-examples` | 文档站与独立应用共享的 Vue 示例 |
+| `apps/docs` | VitePress 指南与 API 参考 |
+| `apps/example` | Vite 独立应用 |
+| `packages/typescript-config` | 工作区的 TypeScript 配置 |
+
+## 本地验证
+
+```bash
+pnpm typecheck
+pnpm lint
+pnpm test
+pnpm build
+pnpm exec playwright install chromium
+pnpm test:e2e
+```
+
+浏览器测试在本机启动构建后的示例和文档，用仓库内的短视频验证解码、播放、连续 seek、画布像素与资源回收。后续功能见[开发计划](./DEVELOPMENT_PLAN.md)。

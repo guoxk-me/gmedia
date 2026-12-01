@@ -1,17 +1,9 @@
 # gvideo
 
-`gvideo` 是一个独立的视频处理库，专注视频画面加载、元信息读取、seek、帧绘制和后续处理能力。
+`gvideo` 是面向浏览器的视频内核。加载 URL 或本地文件后，可以播放、暂停、定位到指定时间，读取宽高与时长，或把解码帧裁剪并绘制到 Canvas。
 
-它和 `gaudio` 是同级关系：
+[运行本地视频示例](/examples/) · [快速开始](/guide/getting-started) · [API 参考](/api/)
 
-```txt
-gaudio  -> 音频处理
-gvideo  -> 视频处理
-player  -> 组合音频时钟和视频帧渲染
-```
+## 与 gaudio 组合
 
-## 模块
-
-- [指南](/guide/)：了解定位、安装和使用方式。
-- [API](/api/)：查看当前核心 API。
-- [Example](/examples/)：在文档中直接运行 Vue 示例。
+两个库独立管理自己的媒体资源。应用可以使用 `gaudio` 的音频时间控制 `gvideo` 的预览位置，也可以单独使用 `gvideo` 播放视频。了解[架构与组合方式](/guide/architecture)。

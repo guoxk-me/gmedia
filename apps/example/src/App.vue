@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import VideoCanvasDemo from '@guoxk/gvideo-examples/VideoCanvasDemo.vue'
+import AdaptiveVideoDemo from '@guoxk/gvideo-examples/AdaptiveVideoDemo.vue'
 </script>
 
 <template>
@@ -17,5 +18,6 @@ import VideoCanvasDemo from '@guoxk/gvideo-examples/VideoCanvasDemo.vue'
     </section>
 
     <VideoCanvasDemo />
+    <AdaptiveVideoDemo />
   </main>
 </template>

@@ -4,12 +4,15 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./AdaptiveVideoDemo.vue": "./src/AdaptiveVideoDemo.vue",
     "./VideoCanvasDemo.vue": "./src/VideoCanvasDemo.vue"
   },
   "scripts": {
     "typecheck": "vue-tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
+    "hls.js": "1.6.16",
+    "dashjs": "5.2.0",
     "@guoxk/gvideo": "workspace:*",
     "vue": "latest"
   },
