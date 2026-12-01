@@ -1,0 +1,24 @@
+{
+  "name": "@guoxk/gvideo-docs",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vitepress dev src --host 0.0.0.0",
+    "build": "vitepress build src",
+    "preview": "vitepress preview src --host 0.0.0.0",
+    "typecheck": "vue-tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@guoxk/gvideo": "workspace:*",
+    "@guoxk/gvideo-examples": "workspace:*",
+    "vitepress": "latest",
+    "vue": "latest"
+  },
+  "devDependencies": {
+    "@guoxk/gvideo-typescript-config": "workspace:*",
+    "typescript": "latest",
+    "vite": "latest",
+    "vue-tsc": "latest"
+  }
+}

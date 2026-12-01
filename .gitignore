@@ -1,0 +1,11 @@
+node_modules
+dist
+.turbo
+.vite
+.vitepress/cache
+.vitepress/dist
+src/.vitepress/cache
+src/.vitepress/dist
+*.tsbuildinfo
+pnpm-debug.log*
+*.local

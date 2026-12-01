@@ -1,0 +1,5 @@
+{
+  "extends": "@guoxk/gvideo-typescript-config/vitepress",
+  "include": ["src/**/*.ts", "src/**/*.vue", "src/**/*.md"],
+  "exclude": ["src/.vitepress/dist", "node_modules"]
+}

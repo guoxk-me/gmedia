@@ -1,0 +1,23 @@
+{
+  "name": "@guoxk/gvideo-examples",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./VideoCanvasDemo.vue": "./src/VideoCanvasDemo.vue"
+  },
+  "scripts": {
+    "typecheck": "vue-tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@guoxk/gvideo": "workspace:*",
+    "vue": "latest"
+  },
+  "devDependencies": {
+    "@guoxk/gvideo-typescript-config": "workspace:*",
+    "@vitejs/plugin-vue": "latest",
+    "typescript": "latest",
+    "vite": "latest",
+    "vue-tsc": "latest"
+  }
+}

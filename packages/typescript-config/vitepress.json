@@ -1,0 +1,9 @@
+{
+  "extends": "./vue-app.json",
+  "compilerOptions": {
+    "types": ["vite/client", "vitepress/client"]
+  },
+  "vueCompilerOptions": {
+    "vitePressExtensions": [".md"]
+  }
+}
