@@ -1,5 +1,5 @@
 import { GVideoError } from '../errors/errors'
-import { needsFirstFrame, waitForFirstFrame } from './first-frame'
+import { needsFramePresentation, waitForFramePresentation } from './frame-presentation'
 import { VideoFrameRenderer, type VideoFrameDrawOptions } from './video-frame-renderer'
 
 export interface FrameCaptureOptions extends Omit<VideoFrameDrawOptions, 'x' | 'y' | 'clear' | 'resizeCanvas'> {
@@ -20,7 +20,7 @@ export async function captureVideoFrame(
 ): Promise<Blob | string | ImageBitmap> {
   const { output = 'blob', mimeType, quality } = options
   try {
-    if (needsFirstFrame(element)) await waitForFirstFrame(element, signal)
+    if (needsFramePresentation(element)) await waitForFramePresentation(element, signal)
     if (signal?.aborted) throw new GVideoError('LOAD_ABORTED', 'The frame source was released')
     if (element.seeking) throw new GVideoError('SEEK_ABORTED', 'A video seek is still in progress')
     // AI modified: snapshot before asynchronous encoding so playback can advance independently.

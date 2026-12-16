@@ -198,6 +198,42 @@ describe('native video sessions', () => {
     engine.dispose()
   })
 
+  it('waits for a replacement frame even when the previous frame has already been presented', async () => {
+    const { engine, element } = nativePlayer()
+    await loadMetadata(engine, element)
+    const video = element.asVideoElement()
+    const callbacks: VideoFrameRequestCallback[] = []
+    video.getVideoPlaybackQuality = () => ({ creationTime: 0, totalVideoFrames: 1, droppedVideoFrames: 0, corruptedVideoFrames: 0 })
+    video.requestVideoFrameCallback = callback => callbacks.push(callback)
+    video.cancelVideoFrameCallback = vi.fn()
+    const paints: FrameRequestCallback[] = []
+    const owner = Object.assign(new EventTarget(), {
+      defaultView: { requestAnimationFrame: (paint: FrameRequestCallback) => paints.push(paint), cancelAnimationFrame: vi.fn() },
+    })
+    Object.defineProperty(video, 'ownerDocument', { value: owner })
+    const reached = vi.fn()
+    const seek = engine.seek(3).then(reached)
+    element.finishSeek()
+    await Promise.resolve()
+    expect(callbacks).toHaveLength(1)
+    expect(reached).not.toHaveBeenCalled()
+    callbacks[0](0, { mediaTime: 3 } as VideoFrameCallbackMetadata)
+    await seek
+    expect(owner.defaultView.cancelAnimationFrame).toHaveBeenCalledWith(1)
+    await engine.seek(3)
+    expect(callbacks).toHaveLength(1)
+
+    // AI modified: an already presented paused frame must not require a second video callback.
+    const earlier = engine.seek(1)
+    element.finishSeek()
+    await Promise.resolve()
+    paints[1](16)
+    paints[2](32)
+    await earlier
+    expect(video.cancelVideoFrameCallback).toHaveBeenCalledWith(2)
+    engine.dispose()
+  })
+
   it('rejects an exact seek if a non-seekable server returns a frame at the old position', async () => {
     const { engine, element } = nativePlayer()
     await loadMetadata(engine, element)
