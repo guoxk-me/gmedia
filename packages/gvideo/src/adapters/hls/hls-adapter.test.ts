@@ -48,6 +48,74 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('HLS playback', () => {
+  it('surfaces a rejected vendor cleanup and allows a disposal retry', async () => {
+    const element = useBrowser()
+    const engine = createHlsAdapter().createEngine()
+    const loading = engine.load(source())
+    await vi.waitFor(() => expect(vendor.instances).toHaveLength(1))
+    const [client] = vendor.instances
+    element.receiveMetadata()
+    await loading
+    client.destroy.mockImplementationOnce(() => { throw new Error('busy') })
+    expect(() => engine.dispose()).toThrow('busy')
+    expect(engine.getActiveAdaptivePlayback?.()).toBeUndefined()
+    engine.dispose()
+    engine.dispose()
+    expect(client.destroy).toHaveBeenCalledTimes(2)
+  })
+
+  it('retains a surviving duplicate level and falls back to auto if only a copy remains', async () => {
+    const element = useBrowser()
+    const engine = createHlsAdapter().createEngine()
+    const loading = engine.load(source())
+    await vi.waitFor(() => expect(vendor.instances).toHaveLength(1))
+    const [client] = vendor.instances
+    const [low, high] = client.levels
+    const attrs = { 'STABLE-VARIANT-ID': 'duplicate' }
+    Object.assign(low, { attrs })
+    Object.assign(high, { attrs })
+    client.dispatch(Hls.Events.MANIFEST_PARSED, {})
+    element.receiveMetadata()
+    await loading
+    await engine.setAdaptiveQuality?.('0')
+    client.levels.splice(0, 2, { ...high }, low)
+    client.dispatch(Hls.Events.LEVELS_UPDATED, { levels: client.levels })
+    expect(client.manualLevel).toBe(1)
+    expect(engine.getAdaptiveQualitySelection?.()).toBe('0')
+    client.levels.splice(0, 2, { ...high })
+    client.dispatch(Hls.Events.LEVELS_UPDATED, { levels: client.levels })
+    expect(client.manualLevel).toBe(-1)
+    expect(engine.getAdaptiveQualitySelection?.()).toBe('auto')
+    engine.dispose()
+  })
+
+  it('accepts live latency in seconds without injecting a segment count', async () => {
+    const element = useBrowser()
+    const config = { liveSyncDuration: 4, liveMaxLatencyDuration: 12 }
+    const engine = createHlsAdapter({ contentType: 'live', config }).createEngine()
+    const loading = engine.load(source())
+    await vi.waitFor(() => expect(vendor.instances).toHaveLength(1))
+    element.receiveMetadata()
+    await loading
+    const [client] = vendor.instances
+    expect(client.config).toMatchObject({ ...config, lowLatencyMode: true })
+    expect(client.config.liveSyncDurationCount).toBeUndefined()
+    engine.dispose()
+  })
+
+  it.each(['hls-only', 'hls-first'] as const)('skips native probe elements with a supported %s runtime', (playbackStrategy) => {
+    const element = useBrowser('probably')
+    const create = vi.spyOn(document, 'createElement')
+    const native = vi.spyOn(element, 'canPlayType')
+    const adapter = createHlsAdapter({ playbackStrategy })
+    expect(adapter.isSupported()).toBe(true)
+    expect(create).not.toHaveBeenCalled()
+    const engine = adapter.createEngine()
+    expect(create).toHaveBeenCalledOnce()
+    expect(native).not.toHaveBeenCalled()
+    engine.dispose()
+  })
+
   it('checks runtime support without accessing the DOM during import', () => {
     expect(createHlsAdapter().isSupported()).toBe(false)
     expect(() => createHlsAdapter().createEngine()).toThrow(expect.objectContaining({ code: 'PROTOCOL_UNSUPPORTED' }))
@@ -118,6 +186,74 @@ describe('HLS playback', () => {
     client.dispatch(Hls.Events.FRAG_LOADING, { frag })
     expect(starting).toHaveBeenCalledTimes(1)
     expect(client.destroy).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the manual variant across HLS reordering and releases it when removed', async () => {
+    const element = useBrowser()
+    const engine = createHlsAdapter().createEngine()
+    const changed = vi.fn()
+    const manifest = vi.fn()
+    const segment = vi.fn()
+    engine.on('variantchange', changed)
+    engine.on('manifestloaded', manifest)
+    engine.on('segmentloaded', segment)
+    const loading = engine.load(source())
+    await vi.waitFor(() => expect(vendor.instances).toHaveLength(1))
+    const [client] = vendor.instances
+    const [low, high] = client.levels
+    const attrs = { 'STABLE-VARIANT-ID': 'hd' }
+    Object.assign(high, { attrs })
+    client.dispatch(Hls.Events.MANIFEST_PARSED, {})
+    element.receiveMetadata()
+    await loading
+    await engine.setAdaptiveQuality?.('1')
+    const replacement = { ...high, attrs }
+    client.levels.splice(0, 2, replacement, low)
+    client.dispatch(Hls.Events.LEVELS_UPDATED, { levels: client.levels })
+    expect(client.manualLevel).toBe(0)
+    expect(engine.getAdaptiveQualitySelection?.()).toBe('1')
+    expect(engine.getAdaptiveVariants?.().map(variant => variant.id)).toEqual(['1', '0'])
+    expect(manifest).toHaveBeenCalledTimes(2)
+    client.dispatch(Hls.Events.LEVEL_SWITCHED, { level: 0 })
+    client.dispatch(Hls.Events.FRAG_LOADED, { frag: { type: 'main', level: 0 } })
+    expect(changed).toHaveBeenCalledWith(expect.objectContaining({ variantId: '1', reason: 'manual' }))
+    expect(segment).toHaveBeenCalledWith(expect.objectContaining({ variantId: '1' }))
+    client.levels.shift()
+    client.dispatch(Hls.Events.LEVELS_UPDATED, { levels: client.levels })
+    expect(client.manualLevel).toBe(-1)
+    expect(engine.getAdaptiveQualitySelection?.()).toBe('auto')
+    await expect(engine.setAdaptiveQuality?.('1')).rejects.toMatchObject({ code: 'ADAPTIVE_STREAM_ERROR' })
+    engine.dispose()
+    client.dispatch(Hls.Events.LEVELS_UPDATED, { levels: client.levels })
+    expect(manifest).toHaveBeenCalledTimes(3)
+  })
+
+  it('keeps HLS severity and diagnostic details stable when listeners edit the vendor cause', async () => {
+    const element = useBrowser()
+    const engine = createHlsAdapter().createEngine()
+    const failures = vi.fn()
+    const diagnostics: string[] = []
+    engine.on('error', failures)
+    engine.on('streamerror', ({ category, code, isFatal, cause }) => {
+      diagnostics.push(`${category} ${code} ${isFatal}`)
+      if (cause && typeof cause === 'object')
+        Object.assign(cause, { fatal: !isFatal, details: 'changed' })
+    })
+    const loading = engine.load(source())
+    await vi.waitFor(() => expect(vendor.instances).toHaveLength(1))
+    const [client] = vendor.instances
+    element.receiveMetadata()
+    await loading
+    client.dispatch(Hls.Events.ERROR, { details: 'audioTrackLoadTimeOut', type: 'networkError', fatal: false })
+    expect(failures).not.toHaveBeenCalled()
+    const fatal = { details: 'levelEmptyError', type: 'networkError', fatal: true }
+    client.dispatch(Hls.Events.ERROR, fatal)
+    expect(diagnostics).toEqual(['manifest audioTrackLoadTimeOut false', 'manifest levelEmptyError true'])
+    expect(failures).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      code: 'MANIFEST_ERROR', message: 'HLS playback failed: levelEmptyError',
+    }))
+    expect(failures.mock.calls[0][0].cause).toBe(fatal)
+    engine.dispose()
   })
 
   it('reports recoverable stream errors and rejects metadata on a fatal manifest failure', async () => {

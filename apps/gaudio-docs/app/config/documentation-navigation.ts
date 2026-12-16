@@ -91,6 +91,8 @@ const guideHeadings: Record<string, readonly [english: string, chinese: string][
     ['entry-points', '导入入口'],
     ['liteaudioplayer', 'liteaudioplayer'],
     ['audioplayer', 'audioplayer'],
+    // AI modified: preserve the diagnostics section when switching languages.
+    ['playbackdiagnostics', 'playbackdiagnostics'],
     ['audioplayeroptions', 'audioplayeroptions'],
     ['audioanalyzer', 'audioanalyzer'],
     ['sources', 'sources'],

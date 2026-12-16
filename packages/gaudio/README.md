@@ -6,7 +6,7 @@ GAudio is currently pre-release. Use the documented API directly, but expect int
 
 ## Install
 
-Use the workspace build until the scoped package is published. Check `npm view @guoxk/gaudio dist-tags` for the `next` tag before running the commands below.
+Use the `next` tag for the preview release. Check available tags with `npm view @guoxk/gaudio dist-tags`.
 
 ```bash
 pnpm add @guoxk/gaudio@next
@@ -180,7 +180,9 @@ await player.next()
 await player.previous()
 ```
 
-When a playlist track ends, GAudio automatically loads and plays the next track. If a track fails to load, its `fallbackSources` are attempted in order before an error is emitted. Because automatic continuation has no returned promise, an otherwise unreported source-replacement cleanup failure is published once as `ENGINE_ERROR`; a load failure already published by `load()` is not emitted again.
+When a playlist track ends, GAudio automatically loads and plays the next track. Because automatic continuation has no returned promise, an otherwise unreported source-replacement cleanup failure is published once as `ENGINE_ERROR`; a load failure already published by `load()` is not emitted again.
+
+GAudio tries the selected track’s remaining `fallbackSources` in order if loading fails or the engine reports a fatal error during playback. Use the same content and timeline for every source. GAudio restores the last known position when it falls within a seekable range of the replacement VOD. Pause cancels automatic resume, stop resets the position, and a new source cancels recovery. Only the final failure reaches `error`. Pending seeks and quality changes on the replaced source reject with `LOAD_ABORTED`. A browser autoplay denial does not trigger failover.
 
 For video companion audio or dubbed language selection, put alternate audio tracks inside a playlist track:
 
@@ -211,6 +213,12 @@ await player.selectAudioTrack('en')
 
 `selectAudioTrack()` keeps the current time and previous paused/playing state by default, so language changes stay on the same program timeline.
 
+## Playback diagnostics
+
+Read `player.getPlaybackDiagnostics()` for an immutable local snapshot. Before loading or after selecting a new source it returns `undefined`. Both `readyMs` and `firstPlayMs` start at load time, so the latter includes any delay before pressing play. Audio leaves `firstFrameMs` undefined.
+
+`stallCount` and `stallDurationMs` include ongoing stalls after playback begins and exclude startup and seek waits. An explicit reload resets the counters. Automatic recovery preserves them, along with `lastErrorCode`, the total `fallbackCount` and the latest 16 `fallbacks` with zero-based candidate indices, elapsed milliseconds and error codes. No URLs or raw errors are retained in diagnostics.
+
 ## Browser Media Session
 
 Enable `mediaSession` to connect GAudio with browser and operating-system media controls. Supported browsers can show title, artist, album, and artwork in lock-screen or system media surfaces, and headset or keyboard media keys can trigger play, pause, stop, previous, next, seek forward, seek backward, and seek-to actions.
@@ -230,7 +238,7 @@ player.setMediaSessionMetadata({
 
 Playlist track `metadata` takes priority while that track is active. `setMediaSessionMetadata()` updates the default metadata used by direct sources and playlist tracks that do not provide their own metadata.
 
-With multiple Media Session-enabled players, the most recently confirmed playing player owns system controls. Use `player.activateMediaSession()` to explicitly give a paused player ownership without starting playback. Awaiting disposal of the active owner restores the previous eligible player's metadata, playback state, position, and action handlers. A browser restoration failure rejects `dispose()` without committing the ownership change; repeat `dispose()` to retry the unfinished handoff safely.
+With multiple Media Session-enabled players (including GVideo from this workspace), the most recently confirmed playing player owns system controls. Use `player.activateMediaSession()` to explicitly give a paused player ownership without starting playback. Awaiting disposal of the active owner restores the previous eligible player's metadata, playback state, position, and action handlers. A browser restoration failure rejects `dispose()` without committing the ownership change; repeat `dispose()` to retry the unfinished handoff safely.
 
 Media Session actions do not have a promise caller. GAudio-owned loading or playback failures remain observable through the player's `error` event and are not reported twice. Expected `LOAD_ABORTED` cancellations caused by newer source or lifecycle operations are ignored. Other synchronous and asynchronous action failures are contained and forwarded to the host's global error reporting (`globalThis.reportError`, with an uncaught microtask fallback).
 
@@ -337,7 +345,7 @@ if (highestBitrateVariant) {
 }
 ```
 
-Variant order is implementation-owned. Sort by `bitrate` before selecting a quality by rank.
+Use the ID from the current manifest. Sort by `bitrate` before selecting a quality by rank. A manifest refresh retains a manual choice while its variant remains identifiable. If that variant disappears, the player returns to `'auto'`. Read the new IDs after reloading or switching sources.
 
 Native HLS still uses browser-owned ABR and does not expose manual variants. Advanced integrations can still inspect the exposed `hlsInstance` or `dashInstance` from adapter subpaths.
 

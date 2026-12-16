@@ -57,14 +57,79 @@ async function checkRecovery(browser: Browser, origin: string, protocol: 'HLS' |
     assert.equal(await playback.evaluate(({ events }) => events.error), '', protocol)
     assert(hasBlockedSegment, `${protocol} did not request segment two`)
     await delay(500)
+    // AI modified: a blocked real segment must appear in the live sample before playback resumes.
+    const stalled = await playback.evaluate(({ player }) => player.getPlaybackDiagnostics())
+    assert(stalled && stalled.stallCount > 0 && stalled.stallDurationMs > 0, `${protocol} missed the open stall`)
     const releasedAt = await page.evaluate(() => performance.now())
     release.resolve()
     await page.waitForFunction(({ events, player }) => events.error || player.getCurrentTime() > 4.5, playback, { timeout: 10000 })
-    const { error, resumedAt } = await playback.evaluate(({ events }) => events)
+    const { error, resumedAt, diagnostics } = await playback.evaluate(({ events, player }) => ({
+      ...events,
+      diagnostics: player.getPlaybackDiagnostics(),
+    }))
     assert.equal(error, '', protocol)
     assert(resumedAt >= releasedAt, `${protocol} did not resume after segment release`)
+    assert(diagnostics && diagnostics.stallDurationMs >= stalled.stallDurationMs, `${protocol} lost its stall on resume`)
+    assert.equal(diagnostics.fallbackCount, 0, `${protocol} mistook a segment retry for a source switch`)
     await withPlaybackTimeout(playback.evaluate(({ player }) => player.dispose()), protocol)
     return `${protocol} resumed ${(resumedAt - releasedAt).toFixed(0)} ms after segment release.`
+  }
+  finally {
+    release.resolve()
+    await page.close()
+  }
+}
+
+// AI modified: let hls.js time out the request itself, distinguishing a retry from a player fallback.
+async function checkManifestTimeout(browser: Browser, origin: string, shouldExhaustRetries: boolean) {
+  const page = await browser.newPage()
+  const release = Promise.withResolvers<void>()
+  let requests = 0
+  try {
+    await page.goto(origin)
+    await page.route('**/audio/hls/signal-bloom.m3u8', async (route) => {
+      requests++
+      if (requests === 1 || shouldExhaustRetries) {
+        await release.promise
+        await route.abort()
+        return
+      }
+      await route.continue()
+    })
+    const playback = await withPlaybackTimeout(page.evaluate(async () => {
+      const entry = '/adaptive/player.js'
+      const api: AdaptivePlayer = await import(entry)
+      const adapter = api.createHlsAdapter({
+        playbackStrategy: 'hls-only',
+        config: {
+          manifestLoadPolicy: {
+            default: {
+              maxTimeToFirstByteMs: 500,
+              maxLoadTimeMs: 1000,
+              timeoutRetry: { maxNumRetry: 1, retryDelayMs: 50 },
+            },
+          },
+        },
+      })
+      const player = new api.AudioPlayer({ adapters: [adapter] })
+      const errors: string[] = []
+      player.on('error', error => errors.push(error.code))
+      try {
+        player.setPlaylist([{ source: '/audio/hls/signal-bloom.m3u8', fallbackSources: ['/audio/mp3/signal-bloom.mp3'] }])
+        await player.play()
+        return { errors, diagnostics: player.getPlaybackDiagnostics(), source: player.getSource()?.url, isPaused: player.isPaused() }
+      }
+      finally {
+        await player.dispose()
+      }
+    }), 'HLS manifest timeout')
+    assert.equal(requests, 2)
+    assert.deepEqual(playback.errors, [])
+    assert.equal(playback.isPaused, false)
+    assert.equal(playback.source, shouldExhaustRetries ? '/audio/mp3/signal-bloom.mp3' : '/audio/hls/signal-bloom.m3u8')
+    assert.equal(playback.diagnostics?.fallbackCount, shouldExhaustRetries ? 1 : 0)
+    assert.equal(playback.diagnostics?.lastErrorCode, shouldExhaustRetries ? 'MANIFEST_ERROR' : undefined)
+    return shouldExhaustRetries ? 'HLS timeouts exhausted one retry before MP3 fallback.' : 'HLS recovered on the first manifest retry.'
   }
   finally {
     release.resolve()
@@ -126,6 +191,8 @@ async function checkTouchPlayback(origin: string, device: 'Pixel 5' | 'iPhone 13
 
 export async function checkPlaybackStability(browser: Browser, origin: string) {
   return [
+    await checkManifestTimeout(browser, origin, false),
+    await checkManifestTimeout(browser, origin, true),
     await checkRecovery(browser, origin, 'HLS'),
     await checkRecovery(browser, origin, 'DASH'),
     await checkTouchPlayback(origin, 'Pixel 5'),

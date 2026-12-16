@@ -66,6 +66,97 @@ describe('native video controls', () => {
 })
 
 describe('system media controls', () => {
+  it('isolates rejected system updates while loading and switching sources', async () => {
+    const session = { playbackState: 'none', setActionHandler: vi.fn() }
+    vi.stubGlobal('navigator', { mediaSession: session })
+    const engine = new FakeVideoEngine()
+    const player = new VideoPlayer({ mediaSession: true, source: '/first' }, engine)
+    const states = vi.fn()
+    player.on('statechange', states)
+    for (const key of ['metadata', 'playbackState']) {
+      Object.defineProperty(session, key, { configurable: true, set() { throw new Error('System busy') } })
+    }
+    await player.load()
+    expect(states).toHaveBeenLastCalledWith('ready')
+    vi.spyOn(engine, 'play').mockReturnValue(new Promise(() => {}))
+    const play = player.play()
+    await Promise.resolve()
+    player.setSource('/next')
+    await play
+    expect(states).toHaveBeenLastCalledWith('idle')
+    for (const key of ['metadata', 'playbackState']) Object.defineProperty(session, key, { writable: true, value: null })
+    player.dispose()
+  })
+
+  it('keeps the current owner when a paused play request starts late', async () => {
+    const session = { playbackState: 'none', setActionHandler: vi.fn() }
+    vi.stubGlobal('navigator', { mediaSession: session })
+    const owner = new FakeVideoEngine()
+    const first = new VideoPlayer({ mediaSession: true, source: '/first' }, owner)
+    await first.play()
+    owner.emit('playing', undefined)
+    session.setActionHandler.mockClear()
+    const engine = new FakeVideoEngine()
+    const second = new VideoPlayer({ mediaSession: true, source: '/second' }, engine)
+    await second.load()
+    let resume!: () => void
+    const held = new Promise<void>((resolve) => { resume = resolve })
+    vi.spyOn(engine, 'play').mockImplementationOnce(async () => {
+      await held
+      engine.isPlaying = true
+      engine.emit('playing', undefined)
+    })
+    const play = second.play()
+    await Promise.resolve()
+    second.pause()
+    await play
+    resume()
+    await held
+    await Promise.resolve()
+    expect(second.isPaused()).toBe(true)
+    expect(second.getState()).not.toBe('playing')
+    expect(session.setActionHandler).not.toHaveBeenCalled()
+    second.dispose()
+    first.dispose()
+  })
+
+  it('waits for confirmed playback and restores the previous video position after a retried handoff', async () => {
+    const failure = new Error('Cannot restore playback state')
+    const session = {
+      playbackState: 'none',
+      setPositionState: vi.fn(),
+      setActionHandler: vi.fn(),
+    }
+    vi.stubGlobal('navigator', { mediaSession: session })
+    const firstEngine = new FakeVideoEngine()
+    const first = new VideoPlayer({ mediaSession: true, source: '/first' }, firstEngine)
+    await first.play()
+    firstEngine.emit('playing', undefined)
+    session.setActionHandler.mockClear()
+    const secondEngine = new FakeVideoEngine()
+    const second = new VideoPlayer({ mediaSession: true, source: '/second' }, secondEngine)
+    await second.load()
+    secondEngine.emit('playing', undefined)
+    expect(session.playbackState).toBe('playing')
+    expect(session.setActionHandler).not.toHaveBeenCalled()
+    await second.play()
+    secondEngine.emit('playing', undefined)
+    firstEngine.currentTime = 42
+    firstEngine.emit('timeupdate', { currentTime: 42, duration: 120 })
+    expect(session.setPositionState).toHaveBeenLastCalledWith({ duration: 120, position: 0, playbackRate: 1 })
+    Object.defineProperty(session, 'playbackState', {
+      configurable: true,
+      set() { throw failure },
+    })
+    expect(() => second.dispose()).toThrow(failure)
+    Object.defineProperty(session, 'playbackState', { writable: true, value: 'none' })
+    second.dispose()
+    expect(secondEngine.disposeCalls).toBe(1)
+    expect(session.playbackState).toBe('playing')
+    expect(session.setPositionState).toHaveBeenLastCalledWith({ duration: 120, position: 42, playbackRate: 1 })
+    first.dispose()
+  })
+
   it('registers only opted-in players, handles media keys and preserves a newer owner on disposal', async () => {
     const handlers = new Map<MediaSessionAction, MediaSessionActionHandler | null>()
     const session = {

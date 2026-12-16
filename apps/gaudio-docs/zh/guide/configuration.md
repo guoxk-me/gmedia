@@ -4,7 +4,7 @@
 
 ## 只安装实际使用的能力
 
-新包发布前请使用本仓库的工作区构建产物。通过 `npm view @guoxk/gaudio dist-tags` 确认已有 `next` 版本后，再运行以下命令。
+使用 `next` 标签安装预览版。可通过 `npm view @guoxk/gaudio dist-tags` 查看可用标签。
 
 ```bash
 pnpm add @guoxk/gaudio@next
@@ -153,7 +153,7 @@ player.setPlaylist(
 | 字段或选项 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `AudioPlaylistTrack.source` | `AudioSourceInput` | 必填 | 当前曲目的 primary source。 |
-| `fallbackSources` | `readonly AudioSourceInput[]` | `[]` | primary source 加载失败后按顺序尝试。 |
+| `fallbackSources` | `readonly AudioSourceInput[]` | `[]` | 加载失败或播放中发生致命错误时按顺序尝试。 |
 | `metadata` | `AudioMediaSessionMetadata` | `undefined` | 当前曲目的 Media Session metadata。 |
 | `audioTracks` | `readonly AudioTrack[]` | `undefined` | 语言、配音或 companion audio source。 |
 | `defaultAudioTrackId` | `string` | 第一个 audio track | 存在 alternate audio track 时的初始选择。 |

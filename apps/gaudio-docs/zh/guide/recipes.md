@@ -66,7 +66,7 @@ await player.load()
 await player.next({ autoplay: true })
 ```
 
-播放器会先尝试每个曲目的 `fallbackSources`，全部失败后才发出 load error。非循环曲目结束后，GAudio 会加载并播放下一首。
+备用源应使用同一时间轴。例如，播放到第 12 秒时断网，如果备用源可以定位到第 12 秒，播放器会从那里继续播放。非循环曲目结束后，GAudio 会加载并播放下一首。
 
 ## 配音或 alternate audio tracks
 

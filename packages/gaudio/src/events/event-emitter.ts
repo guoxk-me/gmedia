@@ -1,10 +1,7 @@
-import { EventListeners } from '@guoxk/media-core'
+import { SnapshotEventListeners } from '@guoxk/media-core'
+import { reportHostError } from '../errors/errors'
 
 type EventHandler<Payload> = (payload: Payload) => void
-
-type ErrorReportingGlobal = typeof globalThis & {
-  reportError?: (error: unknown) => void
-}
 
 /**
  * A small strongly typed event emitter keyed by an event-to-payload map.
@@ -16,10 +13,7 @@ type ErrorReportingGlobal = typeof globalThis & {
  */
 export class EventEmitter<Events extends object> {
   // AI modified: retain the public emitter API while sharing subscription management.
-  private readonly handlers = new EventListeners<Events>({
-    mode: 'snapshot',
-    reportError: error => this.reportListenerError(error),
-  })
+  private readonly handlers = new SnapshotEventListeners<Events>(reportHostError)
 
   /**
    * Registers an event listener.
@@ -79,26 +73,5 @@ export class EventEmitter<Events extends object> {
    */
   clear<EventName extends keyof Events>(eventName?: EventName): void {
     this.handlers.clear(eventName)
-  }
-
-  private reportListenerError(error: unknown): void {
-    const errorReporter = (globalThis as ErrorReportingGlobal).reportError
-    if (errorReporter) {
-      try {
-        errorReporter(error)
-        return
-      }
-      catch (reportingError) {
-        // AI modified: a broken host reporter cannot interrupt the remaining event listeners.
-        queueMicrotask(() => {
-          throw new AggregateError([error, reportingError], 'Event listener and error reporter failed')
-        })
-        return
-      }
-    }
-
-    queueMicrotask(() => {
-      throw error
-    })
   }
 }

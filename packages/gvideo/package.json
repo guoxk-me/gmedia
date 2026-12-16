@@ -1,6 +1,6 @@
 {
   "name": "@guoxk/gvideo",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "type": "module",
   "sideEffects": false,
   "description": "Browser video playback and Canvas frame rendering in TypeScript.",

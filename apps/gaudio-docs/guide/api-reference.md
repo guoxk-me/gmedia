@@ -68,7 +68,7 @@ await player.load()
 await player.next({ autoplay: true })
 ```
 
-Playlist tracks automatically continue to the next track after `ended`. A track's `fallbackSources` are attempted in order before GAudio emits a load error.
+Playlist tracks automatically continue to the next track after `ended`. GAudio tries the selected track’s remaining `fallbackSources` in order if loading fails or the engine reports a fatal error during playback. Use the same content and timeline for every source. GAudio restores the last known position when it falls within a seekable range of the replacement VOD. Pause cancels automatic resume, stop resets the position, and a new source cancels recovery. Only the final failure reaches `error`.
 
 Use `audioTracks` for dubbed languages or companion audio that share the same program timeline:
 
@@ -108,6 +108,10 @@ Playback controls:
 | `seek(seconds)` | `Promise<void>` | Exact non-negative seek. |
 | `fastSeek(seconds)` | `Promise<void>` | Uses native optimized seeking when available. |
 
+The native engine checks where `seek()` lands, allowing 100 ms for clock rounding. It limits the target to the duration or live window. If the browser jumps back to the start or stops at the buffered edge, the promise rejects with `SOURCE_UNAVAILABLE`. The source stays loaded. Native `fastSeek()` may land nearby. Without native support it uses the exact check.
+
+For large files, serve byte ranges with `206 Partial Content` and a matching `Content-Range`. A sequential response can still work if the browser can reach the target. WebKit may reject a slow sequential WAV with `UNSUPPORTED_FORMAT` before metadata loads.
+
 Settings:
 
 | API | Returns | Notes |
@@ -125,6 +129,7 @@ State and capability APIs:
 | API | Returns | Notes |
 | --- | --- | --- |
 | `getState()` | `PlaybackState` | Public lifecycle state. |
+| `getPlaybackDiagnostics()` | `PlaybackDiagnostics \| undefined` | Read-only timings for this load. Returns `undefined` before loading or after source replacement. |
 | `getCurrentTime()` | `number` | Seconds. |
 | `getDuration()` | `number` | Seconds, or `0` when unknown. |
 | `isPaused()` | `boolean` | Engine pause state. |
@@ -169,6 +174,12 @@ if (highestBitrateVariant) {
 ```
 
 Variant order is implementation-owned. Sort by `bitrate` before selecting a quality by rank.
+
+## PlaybackDiagnostics
+
+`readyMs` and `firstPlayMs` measure milliseconds from load start to the first ready state and first confirmed `playing` event. This includes any delay before the user requests playback. Missing milestones and audio's `firstFrameMs` are `undefined`.
+
+`stallCount` and `stallDurationMs` include ongoing waits after playback starts and exclude startup and seeking. Automatic recovery continues the same load. `fallbackCount` counts all switches and `fallbacks` retains the last 16 with zero-based source indices, elapsed milliseconds and error codes. `lastErrorCode` remains available after recovery. An explicit reload resets these local measurements. Diagnostics retain no URLs or raw errors.
 
 ## AudioPlayerOptions
 

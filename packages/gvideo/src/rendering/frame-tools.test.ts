@@ -7,6 +7,49 @@ import { generateThumbnails } from '../thumbnails'
 afterEach(() => vi.unstubAllGlobals())
 
 describe('frame observation', () => {
+  const metadata: VideoFrameCallbackMetadata = {
+    mediaTime: 1.25, presentationTime: 31, expectedDisplayTime: 32,
+    presentedFrames: 8, width: 160, height: 90,
+  }
+
+  it('stops observing when the element fails to schedule another frame', () => {
+    const element = new FakeVideoElement().asVideoElement()
+    const player = new VideoPlayer({ element })
+    const callbacks: VideoFrameRequestCallback[] = []
+    element.requestVideoFrameCallback = callback => callbacks.push(callback)
+    element.cancelVideoFrameCallback = vi.fn()
+    const listener = vi.fn()
+    const stop = player.observeFrames(listener)
+    element.requestVideoFrameCallback = () => { throw new Error('Unavailable') }
+    const present = () => callbacks[0](31, metadata)
+    expect(present).toThrow('Unavailable')
+    present()
+    stop()
+    player.dispose()
+    expect(listener).not.toHaveBeenCalled()
+    expect(element.cancelVideoFrameCallback).not.toHaveBeenCalled()
+  })
+
+  it.each([1, 2])('cancels frame %i when scheduling it replaces the source', (replacement) => {
+    const element = new FakeVideoElement().asVideoElement()
+    const player = new VideoPlayer({ element })
+    const callbacks: VideoFrameRequestCallback[] = []
+    element.requestVideoFrameCallback = (callback) => {
+      const id = callbacks.push(callback)
+      if (id === replacement) player.setSource('/replacement.webm')
+      return id
+    }
+    element.cancelVideoFrameCallback = vi.fn()
+    const listener = vi.fn()
+    const stop = player.observeFrames(listener)
+    callbacks[0](31, metadata)
+    expect(listener).not.toHaveBeenCalled()
+    expect(element.cancelVideoFrameCallback).toHaveBeenCalledExactlyOnceWith(replacement)
+    stop()
+    player.dispose()
+    expect(element.cancelVideoFrameCallback).toHaveBeenCalledOnce()
+  })
+
   it('reports presentation times, cancels reentrantly and ignores late callbacks', () => {
     const element = new FakeVideoElement().asVideoElement()
     const callbacks: VideoFrameRequestCallback[] = []
@@ -18,10 +61,6 @@ describe('frame observation', () => {
       listener(frame)
       stop()
     })
-    const metadata: VideoFrameCallbackMetadata = {
-      mediaTime: 1.25, presentationTime: 31, expectedDisplayTime: 32,
-      presentedFrames: 8, width: 160, height: 90,
-    }
     callbacks[0](31, metadata)
     callbacks[1](32, metadata)
     stop()
@@ -63,6 +102,39 @@ describe('frame observation', () => {
 })
 
 describe('frame capture', () => {
+  it('keeps the first-frame deadline for a hidden capture and releases its callbacks', async () => {
+    const element = new FakeVideoElement()
+    element.readyState = 4
+    const video = element.asVideoElement()
+    const owner = Object.assign(new EventTarget(), {
+      hidden: false,
+      defaultView: { requestAnimationFrame: () => 8, cancelAnimationFrame: vi.fn() },
+      createElement: vi.fn(),
+    })
+    Object.defineProperty(video, 'ownerDocument', { value: owner })
+    video.getVideoPlaybackQuality = () => ({ creationTime: 0, totalVideoFrames: 0, droppedVideoFrames: 0, corruptedVideoFrames: 0 })
+    video.requestVideoFrameCallback = () => 7
+    video.cancelVideoFrameCallback = vi.fn()
+    const player = new VideoPlayer({ element: video })
+    vi.useFakeTimers()
+    try {
+      // AI modified: a confirmed seek can finish in the background, but exporting a blank frame cannot.
+      const capture = expect(player.captureFrame()).rejects.toMatchObject({ code: 'RENDER_ERROR' })
+      owner.hidden = true
+      owner.dispatchEvent(new Event('visibilitychange'))
+      await vi.advanceTimersByTimeAsync(4999)
+      expect(video.cancelVideoFrameCallback).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      await capture
+      expect(owner.createElement).not.toHaveBeenCalled()
+      expect(video.cancelVideoFrameCallback).toHaveBeenCalledExactlyOnceWith(7)
+      expect(owner.defaultView.cancelAnimationFrame).toHaveBeenCalledExactlyOnceWith(8)
+    } finally {
+      vi.useRealTimers()
+      player.dispose()
+    }
+  })
+
   it('cancels a pending first presentation on seek and source replacement', async () => {
     const element = new FakeVideoElement()
     element.readyState = 4

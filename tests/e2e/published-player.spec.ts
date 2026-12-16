@@ -145,6 +145,36 @@ test('observes presented frames and exports decoded pixels from the built player
   expect(frames.dropped).toBeGreaterThanOrEqual(0)
 })
 
+test('paused captures follow the new frame even when presentation counters stay at zero', async ({ page }) => {
+  const pixels = await page.evaluate(async () => {
+    const entry = '/published-player/index.js'
+    const { VideoPlayer } = await import(entry) as typeof import('../../packages/gvideo/src/index')
+    const element = document.createElement('video')
+    // AI modified: reproduce missing compositor signals while leaving decoding and pixel export native.
+    element.getVideoPlaybackQuality = () => ({ creationTime: 0, totalVideoFrames: 0, droppedVideoFrames: 0, corruptedVideoFrames: 0 })
+    element.requestVideoFrameCallback = () => 1
+    element.cancelVideoFrameCallback = () => {}
+    const player = new VideoPlayer({ element, source: '/color-change.webm' })
+    try {
+      await player.load()
+      const context = document.createElement('canvas').getContext('2d')!
+      const samples = []
+      for (const time of [3, 1]) {
+        const frame = await player.captureFrame({ time, output: 'imageBitmap' })
+        context.drawImage(frame, 0, 0)
+        frame.close()
+        const [red, green] = context.getImageData(10, 10, 1, 1).data
+        samples.push({ red, green })
+      }
+      return samples
+    } finally {
+      player.dispose()
+    }
+  })
+  expect(pixels[0].green).toBeGreaterThan(200)
+  expect(pixels[1].red).toBeGreaterThan(200)
+})
+
 test('extracts ordered thumbnails in an isolated session and releases its URL', async ({ page }) => {
   const batch = await page.evaluate(async () => {
     const entry = '/published-player/index.js'

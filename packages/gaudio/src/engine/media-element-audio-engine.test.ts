@@ -911,6 +911,38 @@ describe('mediaElementEngine', () => {
     expect(audioElement.currentTime).toBe(0)
   })
 
+  it.each(['seek', 'fastSeek'] as const)('rejects %s when sequential HTTP returns only the buffered prefix', async (operation) => {
+    const element = new FakeAudioElement()
+    element.seekable = new FakeTimeRanges([{ start: 0, end: 0.74 }])
+    element.seeking = true
+    const engine = new MediaElementAudioEngine(element as unknown as HTMLAudioElement)
+    const failures = vi.fn()
+    engine.on('error', failures)
+    const seek = engine[operation](96)
+    // AI modified: Chromium snaps to zero and Firefox may land on the last buffered sample.
+    element.currentTime = operation === 'seek' ? 0 : 0.74
+    element.seeking = false
+    element.dispatchEvent(new Event('seeked'))
+    await expect(seek).rejects.toMatchObject({ code: 'SOURCE_UNAVAILABLE' })
+    expect(failures).not.toHaveBeenCalled()
+    await expect(engine.seek(0.5)).resolves.toBeUndefined()
+    await engine.dispose()
+  })
+
+  it('allows a rounded audio clock and bounds exact seeks by the VOD duration', async () => {
+    const element = new FakeAudioElement()
+    const engine = new MediaElementAudioEngine(element as unknown as HTMLAudioElement)
+    await engine.seek(300)
+    expect(element.currentTime).toBe(120)
+    element.seeking = true
+    const seek = engine.seek(25.1)
+    element.currentTime = 25
+    element.seeking = false
+    element.dispatchEvent(new Event('seeked'))
+    await expect(seek).resolves.toBeUndefined()
+    await engine.dispose()
+  })
+
   it('resolves seek after the browser reports completion', async () => {
     const audioElement = new FakeAudioElement()
     audioElement.seeking = true

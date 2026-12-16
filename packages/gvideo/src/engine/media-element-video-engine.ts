@@ -1,11 +1,11 @@
 import type { VideoSource } from '../source/video-source'
 import type { VideoEngine, VideoEngineEvents } from './video-engine'
 import type { PreloadMode, TimeRange, VideoFormatSupport, VideoMetadata } from './video-engine-types'
-import { mediaTimeRanges } from '@guoxk/media-core'
+import { mediaSeekTarget, mediaTimeRanges, reachedMediaTime, releaseResources } from '@guoxk/media-core'
 import { GVideoError } from '../errors/errors'
 import { EventEmitter } from '../events/event-emitter'
 import { needsFramePresentation, waitForFramePresentation } from '../rendering/frame-presentation'
-import { mediaElementError } from './media-element-errors'
+import { isDetachedError, mediaElementError, rememberDetachedError } from './media-element-errors'
 
 interface ActiveSourceSession {
   source: VideoSource
@@ -19,9 +19,6 @@ interface ActiveSourceSession {
 // AI modified: a reopened source must finish releasing its previous handle even when an adapter changes engines.
 const sourceLeases = new WeakMap<VideoSource, { releasing?: Promise<void> }>()
 
-// Some browsers round currentTime for privacy, including to 100 ms.
-const mediaTimePrecision = 0.1
-
 /** Browser-native playback and video-frame access through an HTMLVideoElement. */
 export class MediaElementVideoEngine implements VideoEngine {
   private readonly element: HTMLVideoElement
@@ -32,6 +29,7 @@ export class MediaElementVideoEngine implements VideoEngine {
   private shouldSuppressPause = false
   private preload: PreloadMode = 'metadata'
   private isDisposed = false
+  private readonly cleanup: Array<() => void> = []
 
   constructor(element?: HTMLVideoElement) {
     if (!element && typeof document === 'undefined') {
@@ -105,6 +103,7 @@ export class MediaElementVideoEngine implements VideoEngine {
     this.session = undefined
     this.shouldSuppressPause = false
     if (session) {
+      rememberDetachedError(this.element)
       session.listeners.abort()
       session.rejectMetadata(error)
       // A cancelled asynchronous open may still allocate a URL. Close it only after it settles.
@@ -140,7 +139,8 @@ export class MediaElementVideoEngine implements VideoEngine {
 
   protected failSession(error: GVideoError): void {
     this.seekRequest?.abort(error)
-    this.endSource(error)
+    // AI modified: preserve the fatal media error even if vendor cleanup needs a later retry.
+    try { this.endSource(error) } catch { /* Retried on the next unload or disposal. */ }
     this.events.emit('error', error)
   }
 
@@ -195,12 +195,7 @@ export class MediaElementVideoEngine implements VideoEngine {
     if (!Number.isFinite(seconds) || seconds < 0) throw new RangeError('Seek time must be finite and non-negative')
     if (this.element.readyState === 0) throw new GVideoError('SOURCE_UNAVAILABLE', 'Load video metadata before seeking')
     this.cancelSeek()
-    const duration = this.element.duration
-    let target = Number.isFinite(duration) ? Math.min(seconds, duration) : seconds
-    const seekable = this.element.seekable
-    if (duration === Infinity && seekable.length > 0) {
-      target = Math.max(seekable.start(0), Math.min(target, seekable.end(seekable.length - 1)))
-    }
+    const target = mediaSeekTarget(this.element, seconds)
     // AI modified: metadata alone at time zero does not guarantee a decoded frame for capture.
     const isAtTarget = target === this.element.currentTime && !this.element.seeking && this.element.readyState >= 2
     const request = new AbortController()
@@ -214,18 +209,20 @@ export class MediaElementVideoEngine implements VideoEngine {
           // Ignore a queued seeked event while the latest seek is still pending.
           if (this.element.seeking) return
           // AI modified: a non-seekable HTTP stream can emit seeked after silently snapping back to zero.
-          if (canSeekToKeyframe || Math.abs(this.element.currentTime - target) <= mediaTimePrecision) resolve()
+          if (canSeekToKeyframe || reachedMediaTime(this.element.currentTime, target)) resolve()
           else reject(new GVideoError('SOURCE_UNAVAILABLE', `The video could not reach the requested position of ${target} seconds`))
         }
         this.element.addEventListener('seeked', finish, options)
-        this.element.addEventListener('error', () => reject(mediaElementError(this.element)), options)
+        this.element.addEventListener('error', () => {
+          if (!isDetachedError(this.element)) reject(mediaElementError(this.element))
+        }, options)
         if (canSeekToKeyframe) this.element.fastSeek(target)
         else this.element.currentTime = target
         finish()
       })
       // AI modified: Chromium can fire seeked while the previous paused frame is still drawable.
       if (!shouldFastSeek && this.element.paused && !this.element.ownerDocument?.hidden && needsFramePresentation(this.element, !isAtTarget)) {
-        await waitForFramePresentation(this.element, request.signal)
+        await waitForFramePresentation(this.element, 'seek', request.signal)
       }
     }
     catch (cause) {
@@ -366,11 +363,12 @@ export class MediaElementVideoEngine implements VideoEngine {
   }
 
   dispose(): void {
-    if (this.isDisposed) return
-    this.isDisposed = true
-    this.settingsListeners.abort()
-    this.unload()
-    this.events.clear()
+    if (!this.isDisposed) {
+      this.isDisposed = true
+      this.events.clear()
+      this.cleanup.push(() => this.settingsListeners.abort(), () => this.unload())
+    }
+    releaseResources(this.cleanup)
   }
 
   private listenToSource(session: ActiveSourceSession): void {
@@ -395,6 +393,8 @@ export class MediaElementVideoEngine implements VideoEngine {
     for (const name of ['timeupdate', 'seeked', 'seeking'] as const) {
       this.element.addEventListener(name, () => this.events.emit(name, { currentTime: this.getCurrentTime(), duration: this.getDuration() }), options)
     }
-    this.element.addEventListener('error', () => this.failSession(mediaElementError(this.element)), options)
+    this.element.addEventListener('error', () => {
+      if (!isDetachedError(this.element)) this.failSession(mediaElementError(this.element))
+    }, options)
   }
 }

@@ -36,6 +36,7 @@ interface PlaybackEvidence {
 }
 
 const mediaRequests: Array<{ mode?: string, origin?: string, cookie?: string, scenario: string | null }> = []
+const rangeStarts: number[] = []
 let browserServer: Server
 let mediaServer: Server
 let browserOrigin: string
@@ -65,6 +66,44 @@ test.beforeAll(async () => {
   browserServer = createServer(async (request, response) => {
     try {
       const requestedUrl = new URL(request.url ?? '/', 'http://fixture.invalid')
+      if (requestedUrl.pathname === '/long.wav') {
+        // AI modified: stream a ten-minute WAV slowly enough that a far seek cannot use the initial buffer.
+        const length = 44 + sampleRate * 2 * 600
+        const range = requestedUrl.searchParams.has('ranges') && /^bytes=(\d+)-(\d*)$/.exec(request.headers.range ?? '')
+        const start = range ? Number(range[1]) : 0
+        const end = range && range[2] ? Math.min(length, Number(range[2]) + 1) : length
+        if (start >= end) {
+          response.writeHead(416, { 'Content-Range': `bytes */${length}` }).end()
+          return
+        }
+        if (range)
+          rangeStarts.push(start)
+        response.writeHead(range ? 206 : 200, {
+          'Content-Type': 'audio/wav',
+          'Content-Length': end - start,
+          'Accept-Ranges': requestedUrl.searchParams.has('ranges') ? 'bytes' : 'none',
+          ...(range ? { 'Content-Range': `bytes ${start}-${end - 1}/${length}` } : {}),
+        })
+        const header = Buffer.from(audioFixture.subarray(0, 44))
+        header.writeUInt32LE(length - 8, 4)
+        header.writeUInt32LE(length - 44, 40)
+        if (start < header.length)
+          response.write(header.subarray(start, end))
+        const silence = Buffer.alloc(64 * 1024)
+        let offset = Math.max(start, header.length)
+        const timer = setInterval(() => {
+          if (offset >= end) {
+            clearInterval(timer)
+            response.end()
+            return
+          }
+          const chunk = silence.subarray(0, end - offset)
+          response.write(chunk)
+          offset += chunk.length
+        }, 40)
+        response.on('close', () => clearInterval(timer))
+        return
+      }
       if (requestedUrl.pathname.startsWith('/dist/')) {
         const requestedPath = resolve(packageRoot, requestedUrl.pathname.slice(1))
         if (!requestedPath.startsWith(`${distRoot}${sep}`)) {
@@ -137,6 +176,58 @@ test.afterAll(async () => {
   await Promise.all([browserServer, mediaServer].filter(Boolean).map(server => new Promise<void>((resolveClosed, rejectClosed) => {
     server.close(error => error ? rejectClosed(error) : resolveClosed())
   })))
+})
+
+test('a far seek fetches a new byte range and supersedes the earlier drag', async ({ page }) => {
+  rangeStarts.length = 0
+  await page.goto(`${browserOrigin}/lite`)
+  const playback = await page.evaluate(async (entry) => {
+    const { AudioPlayer, GAudioError }: typeof import('../src/index') = await import(entry)
+    const player = new AudioPlayer({ source: '/long.wav?ranges', preload: 'metadata' })
+    try {
+      await player.load()
+      const initial = player.getBufferedRanges()
+      const first = player.seek(120).catch((error: unknown) => error instanceof GAudioError ? error.code : String(error))
+      await player.seek(480)
+      return { initial, first: await first, position: player.getCurrentTime(), isPaused: player.isPaused() }
+    }
+    finally {
+      await player.dispose()
+    }
+  }, '/dist/index.js')
+  expect(playback.initial.every(range => range.end < 480)).toBe(true)
+  expect(playback.first).toBe('LOAD_ABORTED')
+  expect(playback.position).toBeCloseTo(480, 1)
+  expect(playback.isPaused).toBe(true)
+  expect(rangeStarts.some(start => start > sampleRate * 2 * 400 && start <= sampleRate * 2 * 480 + 44)).toBe(true)
+})
+
+test('a sequential response cannot silently complete a far seek at its buffered edge', async ({ page, browserName }) => {
+  test.setTimeout(30_000)
+  await page.goto(`${browserOrigin}/lite`)
+  const playback = await page.evaluate(async (entry) => {
+    const { AudioPlayer, GAudioError }: typeof import('../src/index') = await import(entry)
+    const player = new AudioPlayer({ source: '/long.wav' })
+    const errors: string[] = []
+    player.on('error', error => errors.push(error.code))
+    try {
+      // AI modified: WebKit can reject a sequential WAV while probing its header, before seeking is possible.
+      const loadError = await player.load().catch((error: unknown) => error instanceof GAudioError ? error.code : String(error))
+      if (loadError)
+        return { loadError, errors, state: player.getState(), position: player.getCurrentTime() }
+      const code = await player.seek(480).catch((error: unknown) => error instanceof GAudioError ? error.code : String(error))
+      return { code, errors, state: player.getState(), position: player.getCurrentTime() }
+    }
+    finally {
+      await player.dispose()
+    }
+  }, '/dist/index.js')
+  if (browserName === 'webkit' && 'loadError' in playback) {
+    expect(playback).toMatchObject({ loadError: 'UNSUPPORTED_FORMAT', errors: ['UNSUPPORTED_FORMAT'], state: 'error' })
+    return
+  }
+  expect(playback).toMatchObject({ code: 'SOURCE_UNAVAILABLE', errors: [], state: 'ready' })
+  expect(playback.position).toBeLessThan(480)
 })
 
 for (const entry of ['core', 'lite'] as const) {

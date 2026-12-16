@@ -66,7 +66,7 @@ await player.load()
 await player.next({ autoplay: true })
 ```
 
-The player tries each track's `fallbackSources` before emitting a load error. When a non-looping track ends, GAudio loads and plays the next playlist track.
+Use the same timeline for each fallback. For example, if playback fails at 12 seconds and the backup can seek to that point, playback resumes there. When a non-looping track ends, GAudio loads and plays the next playlist track.
 
 ## Dubbed or alternate audio tracks
 

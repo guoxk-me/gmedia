@@ -23,7 +23,9 @@
 | `unload()`、`dispose()` | 卸载媒体并保留选源以供重新加载，或完全释放播放器 |
 | `getVideoElement()` | 获取当前引擎的视频元素，自定义引擎可返回 `undefined` |
 
-精确定位会核对浏览器实际到达的时间。例如，HTTP 服务器仅支持顺序读取时，浏览器可能回到起点，此时 `seek()` 会以 `SOURCE_UNAVAILABLE` 拒绝。需要按时间抽帧的服务端应支持 HTTP 字节范围请求。
+暂停时，若浏览器已确认到达目标时间，页面切到后台后，定位操作可以在画面绘制前完成。截图仍需等待可导出的画面。
+
+精确定位会核对浏览器实际到达的时间，允许 100 毫秒的时钟舍入误差。如果服务器仅支持顺序读取，浏览器可能等到下载至目标位置才完成定位，也可能回到起点。未到达目标时，`seek()` 会以 `SOURCE_UNAVAILABLE` 拒绝。大文件拖动和按时间抽帧建议使用支持 HTTP 字节范围请求的服务器，返回 `206 Partial Content` 和匹配的 `Content-Range`。
 
 用 `getState()` 获取当前状态。`getCurrentTime()`、`getDuration()` 以秒为单位，直播的时长可能是 `Infinity`。可定位、已缓冲和已播放的范围分别通过 `getSeekableRanges()`、`getBufferedRanges()` 和 `getPlayedRanges()` 读取。`canPlayType(mimeType)` 返回 `''`、`'maybe'` 或 `'probably'`。
 

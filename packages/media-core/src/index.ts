@@ -1,4 +1,13 @@
-// AI modified: both players bundle these internals without exposing a runtime package dependency.
-export { EventListeners } from './event-listeners.js'
-export { mediaElementErrorCode, mediaTimeRanges } from './media-element.js'
-export { createProtocolResolver } from './media-protocol.js'
+export { adaptiveErrorCode, canRecoverDashError, dashErrorCategory, hlsErrorCategory } from './adaptive-errors.js'
+export { DashVariantIds, HlsVariantIds } from './adaptive-variant-ids.js'
+// AI modified: both players bundle these helpers without exposing a runtime package dependency.
+export { createEngineOperationGate, observeEngineOperation, PlaybackObservers } from './engine-operation-gate.js'
+export type { EngineOperationGate } from './engine-operation-gate.js'
+export { createSubscription, LiveEventListeners, SnapshotEventListeners } from './event-listeners.js'
+export { applyHlsLatencyUnits } from './hls-live-latency.js'
+export { mediaElementErrorCode, mediaSeekTarget, mediaTimeRanges, reachedMediaTime } from './media-element.js'
+export { chooseHlsPlayback, createProtocolResolver } from './media-protocol.js'
+export { MediaSessionRegistration } from './media-session.js'
+export { PlaybackMetrics } from './playback-diagnostics.js'
+export { releaseResources } from './release-resources.js'
+export { canTryFallback, restorePlaybackPosition } from './source-recovery.js'

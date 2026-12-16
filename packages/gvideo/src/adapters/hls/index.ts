@@ -1,3 +1,4 @@
+import { applyHlsLatencyUnits, chooseHlsPlayback } from '@guoxk/media-core'
 import Hls, { type HlsConfig } from 'hls.js'
 import type { VideoEngineAdapter } from '../../engine/video-engine-adapter'
 import { GVideoError } from '../../errors/errors'
@@ -28,14 +29,6 @@ const contentProfiles = {
   live: { lowLatencyMode: true, backBufferLength: 20, liveSyncDurationCount: 3 },
 } satisfies Record<AdaptiveContentType, Partial<HlsConfig>>
 
-function choosePlayback(element: HTMLVideoElement, strategy: HlsPlaybackStrategy): 'native' | 'hls.js' | undefined {
-  const canPlayNative = element.canPlayType('application/vnd.apple.mpegurl') !== ''
-    || element.canPlayType('application/x-mpegurl') !== ''
-  if (canPlayNative && (strategy === 'native-only' || strategy === 'native-first')) return 'native'
-  if (strategy !== 'native-only' && Hls.isSupported()) return 'hls.js'
-  if (canPlayNative && strategy === 'hls-first') return 'native'
-}
-
 /** Create an HLS adapter for VideoPlayer. This entry requires the hls.js peer. */
 export function createHlsAdapter(options: HlsAdapterOptions = {}): VideoEngineAdapter {
   const strategy = options.playbackStrategy ?? 'native-first'
@@ -44,12 +37,24 @@ export function createHlsAdapter(options: HlsAdapterOptions = {}): VideoEngineAd
     ...contentProfiles[options.contentType ?? 'vod'],
     ...options.config,
   }
+  if (options.config) applyHlsLatencyUnits(config, options.config)
+  function choosePlayback(element?: HTMLVideoElement) {
+    return chooseHlsPlayback(strategy, {
+      hasHlsRuntimeSupport: () => Hls.isSupported(),
+      hasNativeHlsSupport: () => {
+        // AI modified: reuse the engine's element and avoid a throwaway video when hls.js wins.
+        const video = element ?? document.createElement('video')
+        return video.canPlayType('application/vnd.apple.mpegurl') !== ''
+          || video.canPlayType('application/x-mpegurl') !== ''
+      },
+    })
+  }
   return {
     protocol: 'hls',
-    isSupported: () => typeof document !== 'undefined' && !!choosePlayback(document.createElement('video'), strategy),
+    isSupported: () => typeof document !== 'undefined' && !!choosePlayback(),
     createEngine() {
       const element = typeof document !== 'undefined' ? document.createElement('video') : undefined
-      const implementation = element && choosePlayback(element, strategy)
+      const implementation = element && choosePlayback(element)
       if (!element || !implementation) {
         throw new GVideoError('PROTOCOL_UNSUPPORTED', `HLS playback strategy ${strategy} is unavailable`)
       }

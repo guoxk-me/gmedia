@@ -1,16 +1,16 @@
+import type { EngineOperationGate } from '@guoxk/media-core'
 import type { AdaptivePlaybackInfo, AdaptiveQualitySelection, AdaptiveVariant } from '../adapters/adaptive-audio-types'
 import type { AudioAnalyzer } from '../analysis/audio-analyzer'
 import type { AudioEngine, AudioEngineEvents } from '../engine/audio-engine'
 import type { AudioEngineLoadOptions, AudioFormatSupport, PreloadMode, TimeRange } from '../engine/audio-engine-types'
-import type { EngineOperationGate } from '../engine/engine-operation-gate'
 import type { AudioSource, AudioSourceInput } from '../source/audio-source'
 import type { AudioPlayerEvents } from './audio-player-events'
-import type { AudioPlayerAnalyzerOptions, AudioPlayerOptions, PlaybackState } from './audio-player-options'
+import type { AudioPlayerAnalyzerOptions, AudioPlayerOptions, PlaybackDiagnostics, PlaybackState } from './audio-player-options'
 import type { AudioPlaylistNavigationOptions, AudioPlaylistOptions, AudioPlaylistTrack, AudioTrack, AudioTrackSelectionOptions } from './audio-playlist'
 import type { AudioMediaSessionMetadata, AudioMediaSessionOptions } from './browser-media-session'
+import { canTryFallback, createEngineOperationGate, observeEngineOperation, PlaybackMetrics, PlaybackObservers, releaseResources, restorePlaybackPosition } from '@guoxk/media-core'
 import { audioEngineEventNames } from '../engine/audio-engine'
-import { AudioEngineRouter } from '../engine/audio-engine-router'
-import { createEngineOperationGate, observeEngineOperation } from '../engine/engine-operation-gate'
+import { AudioEngineRouter, readAudioRanges } from '../engine/audio-engine-router'
 import { GAudioError } from '../errors/errors'
 import { EventEmitter } from '../events/event-emitter'
 import { HttpAudioSource } from '../source/http-audio-source'
@@ -27,10 +27,18 @@ interface ActiveSourceLoad {
   shouldPlay: boolean
   hasLatePlayback?: boolean
   playback?: Promise<void>
+  recovery?: Promise<void>
   terminalError?: GAudioError
 }
 
+interface SourceRecovery {
+  errorCode: GAudioError['code']
+  sources: readonly AudioSource[]
+  position: number
+}
+
 interface ActivePlaybackAttempt {
+  isRecovering?: boolean
   loadRequestId: number
   gate: EngineOperationGate
   terminalError?: GAudioError
@@ -40,6 +48,44 @@ interface ActivePlayerEngineOperation {
   loadRequestId: number
   gate: EngineOperationGate
   terminalError?: GAudioError
+}
+
+// AI modified: isolate mutable URL hints at both queue boundaries without cloning openable resources.
+function retainSource(source: AudioSourceInput): AudioSourceInput {
+  if (typeof source === 'string' || 'open' in source)
+    return source
+  return { url: source.url, protocol: source.protocol, mimeType: source.mimeType }
+}
+
+function snapshotAudioTrack(track: AudioTrack): AudioTrack {
+  return {
+    id: track.id,
+    label: track.label,
+    language: track.language,
+    source: retainSource(track.source),
+    fallbackSources: track.fallbackSources?.map(retainSource),
+  }
+}
+
+function snapshotPlaylist(tracks: readonly AudioPlaylistTrack[]): AudioPlaylistTrack[] {
+  return tracks.map(track => ({
+    source: retainSource(track.source),
+    fallbackSources: track.fallbackSources?.map(retainSource),
+    metadata: track.metadata
+      ? {
+          title: track.metadata.title,
+          artist: track.metadata.artist,
+          album: track.metadata.album,
+          artwork: track.metadata.artwork?.map(artwork => ({
+            src: artwork.src,
+            sizes: artwork.sizes,
+            type: artwork.type,
+          })),
+        }
+      : undefined,
+    audioTracks: track.audioTracks?.map(snapshotAudioTrack),
+    defaultAudioTrackId: track.defaultAudioTrackId,
+  }))
 }
 
 /**
@@ -64,6 +110,9 @@ export class AudioPlayer {
   private analyzer?: AudioAnalyzer
   private mediaSessionMetadata?: AudioMediaSessionMetadata
   private source?: AudioSource
+  private remainingSources: readonly AudioSource[] = []
+  private diagnostics?: PlaybackMetrics
+  private lastPosition = 0
   private playlist: readonly AudioPlaylistTrack[] = []
   private playlistIndex = -1
   private selectedAudioTrackId?: string
@@ -76,6 +125,8 @@ export class AudioPlayer {
   private activeLoadError?: GAudioError
   private activeLoad?: ActiveSourceLoad
   private activeLoadEngineOperation?: ActivePlayerEngineOperation
+  // AI modified: vendor play promises can outlive disposal, including plays already paused or superseded.
+  private readonly playbackObservers = new PlaybackObservers()
   private readonly activePlaybackAttempts = new Set<ActivePlaybackAttempt>()
   private activePositionOperation?: ActivePlayerEngineOperation
   private activeAdaptiveOperation?: ActivePlayerEngineOperation
@@ -163,7 +214,6 @@ export class AudioPlayer {
       // AI modified: opt-in Media Session support lets system controls call the stable AudioPlayer API.
       this.mediaSession = this.createMediaSession(options.mediaSession)
       this.mediaSession?.setPlaybackState(this.state)
-      this.updateMediaSessionMetadata()
       this.updateMediaSessionPosition()
     }
     catch (error) {
@@ -205,6 +255,11 @@ export class AudioPlayer {
     return this.state
   }
 
+  /** Read immutable local timings for the current load, or undefined before loading or after source replacement. */
+  getPlaybackDiagnostics(): PlaybackDiagnostics | undefined {
+    return this.diagnostics?.snapshot()
+  }
+
   /**
    * Inspects the source currently owned by the player without opening it again.
    *
@@ -220,59 +275,7 @@ export class AudioPlayer {
    * @returns The current playlist tracks.
    */
   getPlaylist(): readonly AudioPlaylistTrack[] {
-    // AI modified: queue snapshots cannot mutate the source, fallback, metadata, or audio-track catalog owned by the player.
-    return this.playlist.map(track => ({
-      source: typeof track.source === 'object' && !('open' in track.source)
-        ? {
-            url: track.source.url,
-            protocol: track.source.protocol,
-            mimeType: track.source.mimeType,
-          }
-        : track.source,
-      fallbackSources: track.fallbackSources?.map(fallbackSource => (
-        typeof fallbackSource === 'object' && !('open' in fallbackSource)
-          ? {
-              url: fallbackSource.url,
-              protocol: fallbackSource.protocol,
-              mimeType: fallbackSource.mimeType,
-            }
-          : fallbackSource
-      )),
-      metadata: track.metadata
-        ? {
-            title: track.metadata.title,
-            artist: track.metadata.artist,
-            album: track.metadata.album,
-            artwork: track.metadata.artwork?.map(artwork => ({
-              src: artwork.src,
-              sizes: artwork.sizes,
-              type: artwork.type,
-            })),
-          }
-        : undefined,
-      audioTracks: track.audioTracks?.map(audioTrack => ({
-        id: audioTrack.id,
-        label: audioTrack.label,
-        language: audioTrack.language,
-        source: typeof audioTrack.source === 'object' && !('open' in audioTrack.source)
-          ? {
-              url: audioTrack.source.url,
-              protocol: audioTrack.source.protocol,
-              mimeType: audioTrack.source.mimeType,
-            }
-          : audioTrack.source,
-        fallbackSources: audioTrack.fallbackSources?.map(fallbackSource => (
-          typeof fallbackSource === 'object' && !('open' in fallbackSource)
-            ? {
-                url: fallbackSource.url,
-                protocol: fallbackSource.protocol,
-                mimeType: fallbackSource.mimeType,
-              }
-            : fallbackSource
-        )),
-      })),
-      defaultAudioTrackId: track.defaultAudioTrackId,
-    }))
+    return snapshotPlaylist(this.playlist)
   }
 
   /**
@@ -290,27 +293,7 @@ export class AudioPlayer {
    * @returns Audio tracks available for the selected playlist track.
    */
   getAudioTracks(): readonly AudioTrack[] {
-    return this.activePlaylistTrack()?.audioTracks?.map(audioTrack => ({
-      id: audioTrack.id,
-      label: audioTrack.label,
-      language: audioTrack.language,
-      source: typeof audioTrack.source === 'object' && !('open' in audioTrack.source)
-        ? {
-            url: audioTrack.source.url,
-            protocol: audioTrack.source.protocol,
-            mimeType: audioTrack.source.mimeType,
-          }
-        : audioTrack.source,
-      fallbackSources: audioTrack.fallbackSources?.map(fallbackSource => (
-        typeof fallbackSource === 'object' && !('open' in fallbackSource)
-          ? {
-              url: fallbackSource.url,
-              protocol: fallbackSource.protocol,
-              mimeType: fallbackSource.mimeType,
-            }
-          : fallbackSource
-      )),
-    })) ?? []
+    return this.activePlaylistTrack()?.audioTracks?.map(snapshotAudioTrack) ?? []
   }
 
   /**
@@ -319,12 +302,8 @@ export class AudioPlayer {
    * @returns The selected alternate audio track, or `undefined` when none is active.
    */
   getSelectedAudioTrack(): AudioTrack | undefined {
-    const selectedAudioTrackId = this.selectedAudioTrackId
-    if (selectedAudioTrackId === undefined) {
-      return undefined
-    }
-
-    return this.getAudioTracks().find(audioTrack => audioTrack.id === selectedAudioTrackId)
+    const selected = this.selectedAudioTrack()
+    return selected && snapshotAudioTrack(selected)
   }
 
   /**
@@ -568,13 +547,7 @@ export class AudioPlayer {
    * @throws The original error when the corresponding query on an injected custom engine fails.
    */
   getBufferedRanges(): readonly TimeRange[] {
-    if (this.isDisposed) {
-      return []
-    }
-    return this.engine.getBufferedRanges().map(range => ({
-      start: range.start,
-      end: range.end,
-    }))
+    return this.isDisposed ? [] : readAudioRanges(this.engine, 'getBufferedRanges')
   }
 
   /**
@@ -584,13 +557,7 @@ export class AudioPlayer {
    * @throws The original error when the corresponding query on an injected custom engine fails.
    */
   getSeekableRanges(): readonly TimeRange[] {
-    if (this.isDisposed) {
-      return []
-    }
-    return this.engine.getSeekableRanges?.().map(range => ({
-      start: range.start,
-      end: range.end,
-    })) ?? []
+    return this.isDisposed ? [] : readAudioRanges(this.engine, 'getSeekableRanges')
   }
 
   /**
@@ -600,13 +567,7 @@ export class AudioPlayer {
    * @throws The original error when the corresponding query on an injected custom engine fails.
    */
   getPlayedRanges(): readonly TimeRange[] {
-    if (this.isDisposed) {
-      return []
-    }
-    return this.engine.getPlayedRanges?.().map(range => ({
-      start: range.start,
-      end: range.end,
-    })) ?? []
+    return this.isDisposed ? [] : readAudioRanges(this.engine, 'getPlayedRanges')
   }
 
   /**
@@ -674,7 +635,7 @@ export class AudioPlayer {
           })),
         }
       : undefined
-    this.updateMediaSessionMetadata()
+    this.mediaSession?.refreshMetadata()
   }
 
   /**
@@ -810,58 +771,7 @@ export class AudioPlayer {
    */
   setPlaylist(playlist: readonly AudioPlaylistTrack[], options: AudioPlaylistOptions = {}): void {
     this.assertUsable()
-    const playlistTracks = playlist.map(track => ({
-      source: typeof track.source === 'object' && !('open' in track.source)
-        ? {
-            url: track.source.url,
-            protocol: track.source.protocol,
-            mimeType: track.source.mimeType,
-          }
-        : track.source,
-      fallbackSources: track.fallbackSources?.map(fallbackSource => (
-        typeof fallbackSource === 'object' && !('open' in fallbackSource)
-          ? {
-              url: fallbackSource.url,
-              protocol: fallbackSource.protocol,
-              mimeType: fallbackSource.mimeType,
-            }
-          : fallbackSource
-      )),
-      metadata: track.metadata
-        ? {
-            title: track.metadata.title,
-            artist: track.metadata.artist,
-            album: track.metadata.album,
-            artwork: track.metadata.artwork?.map(artwork => ({
-              src: artwork.src,
-              sizes: artwork.sizes,
-              type: artwork.type,
-            })),
-          }
-        : undefined,
-      audioTracks: track.audioTracks?.map(audioTrack => ({
-        id: audioTrack.id,
-        label: audioTrack.label,
-        language: audioTrack.language,
-        source: typeof audioTrack.source === 'object' && !('open' in audioTrack.source)
-          ? {
-              url: audioTrack.source.url,
-              protocol: audioTrack.source.protocol,
-              mimeType: audioTrack.source.mimeType,
-            }
-          : audioTrack.source,
-        fallbackSources: audioTrack.fallbackSources?.map(fallbackSource => (
-          typeof fallbackSource === 'object' && !('open' in fallbackSource)
-            ? {
-                url: fallbackSource.url,
-                protocol: fallbackSource.protocol,
-                mimeType: fallbackSource.mimeType,
-              }
-            : fallbackSource
-        )),
-      })),
-      defaultAudioTrackId: track.defaultAudioTrackId,
-    }))
+    const playlistTracks = snapshotPlaylist(playlist)
 
     if (playlistTracks.length === 0) {
       this.playlist = playlistTracks
@@ -962,7 +872,7 @@ export class AudioPlayer {
    */
   async selectAudioTrack(audioTrackId: string, options: AudioTrackSelectionOptions = {}): Promise<void> {
     this.assertUsable()
-    const audioTrack = this.getAudioTracks().find(track => track.id === audioTrackId)
+    const audioTrack = this.activePlaylistTrack()?.audioTracks?.find(track => track.id === audioTrackId)
     if (!audioTrack) {
       throw new RangeError('Audio track id must reference an available audio track')
     }
@@ -1035,10 +945,12 @@ export class AudioPlayer {
 
     if (replacementRequestId === this.loadRequestId && !this.isDisposed) {
       // AI modified: only the latest synchronous replacement may commit after reentrant teardown callbacks.
+      this.diagnostics = undefined
       this.source = nextSource
+      this.remainingSources = []
       this.hasLoadedSource = false
       this.setState('idle')
-      this.updateMediaSessionMetadata()
+      this.mediaSession?.refreshMetadata()
       this.updateMediaSessionPosition()
     }
 
@@ -1071,8 +983,11 @@ export class AudioPlayer {
     this.assertUsable()
   }
 
-  private loadSource(shouldPlayAfterLoad: boolean): ActiveSourceLoad {
+  private loadSource(shouldPlayAfterLoad: boolean, recovery?: SourceRecovery): ActiveSourceLoad {
+    // AI modified: a recovery belongs to the same load, even when it starts after playback.
+    const diagnostics = recovery ? this.diagnostics : new PlaybackMetrics()
     if (!this.source) {
+      this.diagnostics = diagnostics
       const error = new GAudioError('SOURCE_UNAVAILABLE', 'Audio source is required before loading')
       this.publishError(error)
       throw error
@@ -1093,17 +1008,27 @@ export class AudioPlayer {
       throw this.loadInterruptionError('Audio load was superseded while releasing its previous analyzer')
     }
 
+    this.diagnostics = diagnostics
     const loadRequestId = ++this.loadRequestId
     // AI modified: loading is a paused boundary; its captured autoplay intent starts only after readiness.
     this.playbackIntentId += 1
     this.requestedPlayback = 'pause'
     const loadCancellation = new GAudioError('LOAD_ABORTED', 'Audio operation was superseded by a newer load')
-    this.rejectActiveSourceOperations(loadCancellation)
-    this.resolveActivePlaybackAttempts()
+    if (recovery) {
+      // AI modified: the same track keeps its play callers, but operations on the failed engine must end.
+      this.diagnostics?.recordFallback(recovery.errorCode)
+      this.rejectCandidateOperations(loadCancellation, previousLoadRequestId)
+    }
+    else {
+      this.rejectActiveSourceOperations(loadCancellation)
+      this.resolveActivePlaybackAttempts()
+      this.lastPosition = 0
+    }
+    this.remainingSources = []
     this.hasLoadedSource = false
     const activeLoad: ActiveSourceLoad = {
       // AI modified: register the load before any synchronous listener can join or cancel it.
-      completion: Promise.resolve().then(() => this.completeSourceLoad(activeLoad)),
+      completion: Promise.resolve().then(() => this.completeSourceLoad(activeLoad, recovery)),
       loadRequestId,
       playbackIntentId: this.playbackIntentId,
       positionIntentId: this.positionIntentId,
@@ -1111,20 +1036,31 @@ export class AudioPlayer {
     }
     this.activeLoadRequestId = loadRequestId
     this.activeLoadError = undefined
+    if (recovery) {
+      // AI modified: a failed engine can hang or settle late. Only the replacement may finish the original play.
+      if (this.activeLoad)
+        this.activeLoad.recovery = activeLoad.completion
+      for (const attempt of this.activePlaybackAttempts) {
+        if (attempt.isRecovering)
+          continue
+        attempt.isRecovering = true
+        observeEngineOperation(() => activeLoad.completion, attempt.gate)
+      }
+    }
     this.activeLoad = activeLoad
     this.setState('loading')
 
     return activeLoad
   }
 
-  private async completeSourceLoad(activeLoad: ActiveSourceLoad): Promise<void> {
+  private async completeSourceLoad(activeLoad: ActiveSourceLoad, recovery?: SourceRecovery): Promise<void> {
     const { loadRequestId } = activeLoad
     try {
       try {
         if (loadRequestId !== this.loadRequestId || this.isDisposed) {
           throw this.loadInterruptionError('Audio load was superseded by a newer operation')
         }
-        await this.loadCurrentSource(loadRequestId)
+        await this.loadCurrentSource(activeLoad, recovery)
         // AI modified: handoff errors must reach the load boundary before its buffered error is cleared.
         if (loadRequestId !== this.loadRequestId || this.isDisposed) {
           throw this.loadInterruptionError('Audio load was superseded by a newer operation')
@@ -1155,6 +1091,7 @@ export class AudioPlayer {
           : new GAudioError('ENGINE_ERROR', 'Audio source could not be loaded', error))
 
         if (loadRequestId === this.loadRequestId && this.state !== 'error') {
+          this.rejectCandidateOperations(playerError)
           this.publishError(playerError)
         }
         throw playerError
@@ -1246,6 +1183,8 @@ export class AudioPlayer {
         throw new GAudioError('LOAD_ABORTED', 'Audio load was superseded before becoming ready')
       }
       this.setState('ready')
+      if (activeLoad.recovery)
+        return activeLoad.recovery
       // AI modified: ready observers cannot turn a synchronous fatal error into a successful load.
       if (activeLoad.terminalError) {
         throw activeLoad.terminalError
@@ -1263,6 +1202,12 @@ export class AudioPlayer {
         // AI modified: play callers share the attempt's outcome independently of later load cancellation.
         activeLoad.playback = this.startPlayback()
         await activeLoad.playback
+        if (activeLoad.recovery) {
+          // AI modified: pause and stop settle an already started play even while its backup is still loading.
+          if (this.activeLoad?.completion === activeLoad.recovery && this.activeLoad.playbackIntentId !== this.playbackIntentId)
+            return
+          return activeLoad.recovery
+        }
         if (activeLoad.terminalError) {
           throw activeLoad.terminalError
         }
@@ -1337,61 +1282,38 @@ export class AudioPlayer {
     this.activePlaybackAttempts.add(activePlaybackAttempt)
     this.requestedPlayback = 'play'
 
-    // AI modified: the worker keeps observing a late engine settlement after lifecycle events settle play() promptly.
-    void this.completePlaybackAttempt(playbackIntentId, activePlaybackAttempt).catch((error: unknown) => {
-      const playerError = error instanceof GAudioError
-        ? error
-        : new GAudioError('ENGINE_ERROR', 'Audio playback failed', error)
-      activePlaybackAttempt.gate.reject(playerError)
-    })
+    this.playbackObservers.observe(
+      () => this.engine.play(),
+      () => {
+        if (!activePlaybackAttempt.isRecovering)
+          this.finishPlaybackAttempt(playbackIntentId, activePlaybackAttempt)
+      },
+      (error) => {
+        if (activePlaybackAttempt.isRecovering)
+          return
+        if (activePlaybackAttempt.terminalError) {
+          activePlaybackAttempt.gate.reject(activePlaybackAttempt.terminalError)
+          return
+        }
+        if (playbackIntentId !== this.playbackIntentId) {
+          activePlaybackAttempt.gate.resolve()
+          return
+        }
+        // AI modified: a queued pause must not overwrite a current playback failure.
+        this.requestedPlayback = 'pause'
+        const playerError = error instanceof GAudioError
+          ? error
+          : new GAudioError('ENGINE_ERROR', 'Audio playback failed', error)
+        this.rejectAndReportPlaybackFailure(activePlaybackAttempt, playerError)
+      },
+    )
 
     return activePlaybackAttempt.gate.completion.finally(() => {
       this.activePlaybackAttempts.delete(activePlaybackAttempt)
     })
   }
 
-  private async completePlaybackAttempt(
-    playbackIntentId: number,
-    activePlaybackAttempt: ActivePlaybackAttempt,
-  ): Promise<void> {
-    try {
-      await this.engine.play()
-    }
-    catch (error) {
-      // AI modified: a fatal engine event owns the in-flight play result even when it invalidates the play intent.
-      if (activePlaybackAttempt.terminalError) {
-        activePlaybackAttempt.gate.reject(activePlaybackAttempt.terminalError)
-        return
-      }
-      if (this.isDisposed) {
-        // AI modified: disposal is terminal for the caller even though superseded user controls remain silent.
-        activePlaybackAttempt.gate.reject(
-          error instanceof GAudioError
-            ? error
-            : new GAudioError('ENGINE_ERROR', 'Audio playback was interrupted by player disposal', error),
-        )
-        return
-      }
-      if (playbackIntentId !== this.playbackIntentId) {
-        activePlaybackAttempt.gate.resolve()
-        return
-      }
-      // AI modified: a failed current play request cannot let its queued pause task overwrite the error boundary.
-      this.requestedPlayback = 'pause'
-      const playerError = error instanceof GAudioError
-        ? error
-        : new GAudioError('ENGINE_ERROR', 'Audio playback failed', error)
-      this.rejectAndReportPlaybackFailure(activePlaybackAttempt, playerError)
-      return
-    }
-
-    if (this.isDisposed) {
-      // AI modified: a late custom-engine resolution cannot make a disposed public play operation succeed.
-      activePlaybackAttempt.gate.reject(
-        new GAudioError('ENGINE_ERROR', 'Audio playback completed after player disposal'),
-      )
-      return
-    }
+  private finishPlaybackAttempt(playbackIntentId: number, activePlaybackAttempt: ActivePlaybackAttempt): void {
     if (playbackIntentId !== this.playbackIntentId) {
       // AI modified: a late play resolution must not reverse a newer pause or stop request.
       const enforcementLoadRequestId = this.loadRequestId
@@ -1472,6 +1394,7 @@ export class AudioPlayer {
    */
   pause(): void {
     this.assertUsable()
+    this.diagnostics?.recordState('paused')
     // AI modified: a pause during loading invalidates that load's captured autoplay intent.
     this.requestedPlayback = 'pause'
     this.playbackIntentId += 1
@@ -1498,6 +1421,7 @@ export class AudioPlayer {
     this.assertUsable()
     // AI modified: a stop during loading invalidates that load's captured autoplay intent.
     this.requestedPlayback = 'stop'
+    this.lastPosition = 0
     this.playbackIntentId += 1
     // AI modified: alternate-track loads cannot restore a position superseded by an explicit stop.
     this.positionIntentId += 1
@@ -1557,6 +1481,11 @@ export class AudioPlayer {
     }
     // AI modified: a new seek prevents an older alternate-track switch from restoring stale time.
     this.positionIntentId += 1
+    await this.seekPosition(seconds)
+  }
+
+  // AI modified: internal recovery can retry the saved position without superseding a user seek.
+  private async seekPosition(seconds: number, shouldFastSeek = false): Promise<void> {
     if (this.activePositionOperation) {
       this.rejectPlayerEngineOperation(
         this.activePositionOperation,
@@ -1568,7 +1497,10 @@ export class AudioPlayer {
       gate: createEngineOperationGate(),
     }
     this.activePositionOperation = activePositionOperation
-    observeEngineOperation(() => this.engine.seek(seconds), activePositionOperation.gate)
+    observeEngineOperation(
+      () => shouldFastSeek && this.engine.fastSeek ? this.engine.fastSeek(seconds) : this.engine.seek(seconds),
+      activePositionOperation.gate,
+    )
     try {
       await activePositionOperation.gate.completion
       if (activePositionOperation.terminalError) {
@@ -1607,41 +1539,9 @@ export class AudioPlayer {
     if (!Number.isFinite(seconds) || seconds < 0) {
       throw new RangeError('Fast seek position must be a finite number greater than or equal to 0')
     }
-    // AI modified: fast seek owns the same position intent ordering as exact seek.
+    // AI modified: both seek modes must observe the same cancellation and Media Session callbacks.
     this.positionIntentId += 1
-    if (this.activePositionOperation) {
-      this.rejectPlayerEngineOperation(
-        this.activePositionOperation,
-        new GAudioError('LOAD_ABORTED', 'Audio seek was superseded by a newer seek'),
-      )
-    }
-    const activePositionOperation: ActivePlayerEngineOperation = {
-      loadRequestId: this.loadRequestId,
-      gate: createEngineOperationGate(),
-    }
-    this.activePositionOperation = activePositionOperation
-    // AI modified: engines without a browser fast-seek path retain the same position-operation lifecycle through seek.
-    observeEngineOperation(
-      () => this.engine.fastSeek ? this.engine.fastSeek(seconds) : this.engine.seek(seconds),
-      activePositionOperation.gate,
-    )
-    try {
-      await activePositionOperation.gate.completion
-      if (activePositionOperation.terminalError) {
-        throw activePositionOperation.terminalError
-      }
-      this.assertUsable()
-      this.updateMediaSessionPosition()
-      if (activePositionOperation.terminalError) {
-        throw activePositionOperation.terminalError
-      }
-      this.assertUsable()
-    }
-    finally {
-      if (this.activePositionOperation === activePositionOperation) {
-        this.activePositionOperation = undefined
-      }
-    }
+    await this.seekPosition(seconds, true)
   }
 
   /**
@@ -1725,7 +1625,9 @@ export class AudioPlayer {
     const disposalErrors: unknown[] = []
     const isFirstDisposal = !this.isDisposed
     if (isFirstDisposal) {
+      this.diagnostics?.recordState('idle')
       this.isDisposed = true
+      this.playbackObservers.clear()
       this.loadRequestId += 1
       this.playbackIntentId += 1
       const disposalError = new GAudioError('ENGINE_ERROR', 'Audio operation was interrupted by player disposal')
@@ -1766,6 +1668,7 @@ export class AudioPlayer {
     }
     this.events.clear()
     this.source = undefined
+    this.remainingSources = []
     this.hasLoadedSource = false
     this.state = 'idle'
 
@@ -1825,6 +1728,7 @@ export class AudioPlayer {
       next: () => this.next({ autoplay: true }),
       seek: seconds => this.seek(seconds),
       fastSeek: seconds => this.fastSeek(seconds),
+      getMetadata: () => this.activePlaylistTrack()?.metadata ?? this.mediaSessionMetadata,
       getCurrentTime: () => this.getCurrentTime(),
       getDuration: () => this.getDuration(),
       getPlaybackRate: () => this.getPlaybackRate(),
@@ -1897,6 +1801,9 @@ export class AudioPlayer {
         case 'timeupdate':
         case 'durationchange':
           this.connectEngineEvent(eventName, (payload) => {
+            // AI modified: a failed engine may already have released its clock when it reports the error.
+            if (this.hasLoadedSource && 'currentTime' in payload)
+              this.lastPosition = payload.currentTime
             this.updateMediaSessionPosition()
             this.events.emit(eventName, payload)
           })
@@ -1958,6 +1865,8 @@ export class AudioPlayer {
             }
             const lifecycleLoadRequestId = this.loadRequestId
             const lifecyclePlaybackIntentId = this.playbackIntentId
+            // AI modified: a confirmed native pause has the same recovery intent as player.pause().
+            this.requestedPlayback = 'pause'
             this.setState('paused')
             if (this.canPublishPlaybackLifecycleEvent('paused', lifecycleLoadRequestId, lifecyclePlaybackIntentId)) {
               this.events.emit(eventName, payload)
@@ -2006,6 +1915,8 @@ export class AudioPlayer {
               && endedPlaylistIndex === this.playlistIndex
               && endedPlaybackIntentId === this.playbackIntentId
               && !this.isDisposed
+              // AI modified: an ended listener can enable single-track looping before automatic navigation.
+              && !this.isLooping()
             ) {
               // AI modified: listener-driven controls or navigation own the ended transition instead of being overridden.
               this.continuePlaylistAfterEnded()
@@ -2020,13 +1931,31 @@ export class AudioPlayer {
               if (this.activeLoadEngineOperation) {
                 this.rejectPlayerEngineOperation(this.activeLoadEngineOperation, error)
               }
-              if (this.activePositionOperation?.loadRequestId === this.loadRequestId) {
-                this.rejectPlayerEngineOperation(this.activePositionOperation, error)
-              }
-              if (this.activeAdaptiveOperation?.loadRequestId === this.loadRequestId) {
-                this.rejectPlayerEngineOperation(this.activeAdaptiveOperation, error)
-              }
+              this.rejectCandidateOperations(error)
               return
+            }
+            if (this.hasLoadedSource && canTryFallback(error.code)) {
+              this.hasLoadedSource = false
+              if (this.remainingSources.length > 0) {
+                const shouldResume = this.requestedPlayback === 'play'
+                  || (this.activeLoad?.shouldPlay && this.activeLoad.playbackIntentId === this.playbackIntentId)
+                const requestId = this.loadRequestId
+                try {
+                  const recovery = this.loadSource(Boolean(shouldResume), {
+                    errorCode: error.code,
+                    sources: this.remainingSources,
+                    position: this.lastPosition,
+                  })
+                  // The load boundary reports the final failure, including when no caller is awaiting play().
+                  void recovery.completion.catch(() => {})
+                  return
+                }
+                catch (cause) {
+                  if (requestId !== this.loadRequestId || this.isDisposed)
+                    return
+                  error = new GAudioError('ENGINE_ERROR', 'Audio recovery could not release the previous analyzer', cause)
+                }
+              }
             }
             if (this.activeLoad?.loadRequestId === this.loadRequestId) {
               // AI modified: post-load bookkeeping remains part of load()'s fatal-error boundary.
@@ -2034,12 +1963,7 @@ export class AudioPlayer {
             }
             // AI modified: one fatal event promptly terminates every current operation with the same identity.
             this.rejectActivePlaybackAttempts(error, this.loadRequestId)
-            if (this.activePositionOperation?.loadRequestId === this.loadRequestId) {
-              this.rejectPlayerEngineOperation(this.activePositionOperation, error)
-            }
-            if (this.activeAdaptiveOperation?.loadRequestId === this.loadRequestId) {
-              this.rejectPlayerEngineOperation(this.activeAdaptiveOperation, error)
-            }
+            this.rejectCandidateOperations(error)
             this.publishError(error)
           })
           break
@@ -2056,29 +1980,16 @@ export class AudioPlayer {
     this.removeEngineListeners.push(this.engine.on(eventName, (payload) => {
       // AI modified: a failed custom unsubscribe cannot mutate a disposed player's retained query snapshots.
       if (!this.isDisposed) {
+        if (eventName === 'seeking')
+          this.diagnostics?.recordState('seeking')
         handler(payload)
       }
     }))
   }
 
   private disconnectEngineEvents(): void {
-    const removeEngineListeners = this.removeEngineListeners.splice(0)
-    const failedEngineListenerRemovals: Array<() => void> = []
-    const removalErrors: unknown[] = []
-    for (const removeEngineListener of removeEngineListeners) {
-      try {
-        removeEngineListener()
-      }
-      catch (error) {
-        // AI modified: a custom unsubscribe failure cannot leave the remaining engine callbacks attached.
-        failedEngineListenerRemovals.push(removeEngineListener)
-        removalErrors.push(error)
-      }
-    }
-    this.removeEngineListeners.push(...failedEngineListenerRemovals)
-    if (removalErrors.length > 0) {
-      throw removalErrors[0]
-    }
+    // AI modified: share retry semantics with video engines while keeping audio disposal asynchronous.
+    releaseResources(this.removeEngineListeners)
   }
 
   private forwardEngineEvent<EventName extends keyof AudioEngineEvents>(eventName: EventName): void {
@@ -2089,7 +2000,13 @@ export class AudioPlayer {
     if (this.isDisposed) {
       return
     }
+    // AI modified: an error listener may retry immediately. Settle inherited plays before it can replace the source.
+    for (const attempt of this.activePlaybackAttempts) {
+      if (attempt.isRecovering)
+        attempt.gate.reject(error)
+    }
     // AI modified: a terminal engine error atomically cancels queued playback lifecycle work.
+    this.diagnostics?.recordError(error.code)
     this.terminalErrorGeneration += 1
     this.requestedPlayback = 'pause'
     this.playbackIntentId += 1
@@ -2127,6 +2044,13 @@ export class AudioPlayer {
     }
   }
 
+  private rejectCandidateOperations(error: GAudioError, requestId = this.loadRequestId): void {
+    if (this.activePositionOperation?.loadRequestId === requestId)
+      this.rejectPlayerEngineOperation(this.activePositionOperation, error)
+    if (this.activeAdaptiveOperation?.loadRequestId === requestId)
+      this.rejectPlayerEngineOperation(this.activeAdaptiveOperation, error)
+  }
+
   private rejectPlayerEngineOperation(
     activeOperation: ActivePlayerEngineOperation,
     error: GAudioError,
@@ -2155,26 +2079,37 @@ export class AudioPlayer {
     }
   }
 
-  private async loadCurrentSource(loadRequestId: number): Promise<void> {
-    const sources = this.playlistSourceCandidates()
+  private async loadCurrentSource(activeLoad: ActiveSourceLoad, recovery?: SourceRecovery): Promise<void> {
+    const { loadRequestId } = activeLoad
+    const sources = recovery?.sources ?? this.playlistSourceCandidates()
     let loadError: unknown
 
-    for (const source of sources) {
+    for (const [index, source] of sources.entries()) {
       if (loadRequestId !== this.loadRequestId || this.isDisposed) {
         throw this.loadInterruptionError('Audio load was superseded by a newer operation')
       }
 
+      // AI modified: only a new candidate clears the previous error. A loading listener may fail the first one.
+      if (index > 0) {
+        this.diagnostics?.recordFallback(loadError instanceof GAudioError ? loadError.code : 'ENGINE_ERROR')
+        this.activeLoadError = undefined
+        this.rejectCandidateOperations(new GAudioError('LOAD_ABORTED', 'The audio source switched to a fallback'))
+      }
       this.source = source
-      this.activeLoadError = undefined
       const activeLoadEngineOperation: ActivePlayerEngineOperation = {
         loadRequestId,
         gate: createEngineOperationGate(),
       }
       this.activeLoadEngineOperation = activeLoadEngineOperation
-      observeEngineOperation(
-        () => this.engine.load(source, this.sourceLoadOptions),
-        activeLoadEngineOperation.gate,
-      )
+      if (this.activeLoadError) {
+        activeLoadEngineOperation.gate.reject(this.activeLoadError)
+      }
+      else {
+        observeEngineOperation(
+          () => this.engine.load(source, this.sourceLoadOptions),
+          activeLoadEngineOperation.gate,
+        )
+      }
 
       try {
         await activeLoadEngineOperation.gate.completion
@@ -2189,6 +2124,20 @@ export class AudioPlayer {
           // AI modified: a terminal load event cannot be erased when a custom engine resolves its load promise.
           throw this.activeLoadError
         }
+        if (recovery) {
+          // AI modified: the audio load owns fatal events, including those emitted by timeline queries.
+          await restorePlaybackPosition(
+            this,
+            recovery.position,
+            () => !this.activeLoadError && loadRequestId === this.loadRequestId && activeLoad.positionIntentId === this.positionIntentId,
+            seconds => this.seekPosition(seconds),
+          )
+          if (loadRequestId !== this.loadRequestId || this.isDisposed)
+            throw this.loadInterruptionError('Audio recovery was superseded')
+          if (this.activeLoadError)
+            throw this.activeLoadError
+        }
+        this.remainingSources = sources.slice(index + 1)
         this.activeLoadError = undefined
         return
       }
@@ -2198,7 +2147,7 @@ export class AudioPlayer {
             ? error
             : new GAudioError('ENGINE_ERROR', 'Audio load was interrupted by player disposal', error)
         }
-        if (error instanceof GAudioError && error.code === 'LOAD_ABORTED') {
+        if (error instanceof GAudioError && !canTryFallback(error.code)) {
           throw error
         }
 
@@ -2218,26 +2167,11 @@ export class AudioPlayer {
   }
 
   private playlistSourceCandidates(): AudioSource[] {
-    if (this.playlistIndex < 0) {
+    // AI modified: the selected language owns its entire fallback chain, including an empty one.
+    const track = this.selectedAudioTrack() ?? this.activePlaylistTrack()
+    if (!track)
       return this.source ? [this.source] : []
-    }
-
-    const playlistTrack = this.playlist[this.playlistIndex]
-    if (!playlistTrack) {
-      return this.source ? [this.source] : []
-    }
-
-    const audioTrack = this.getSelectedAudioTrack()
-    const source = audioTrack?.source ?? playlistTrack.source
-    // AI modified: alternate tracks own their fallback chain and must never inherit the primary track's sources.
-    const fallbackSources = audioTrack
-      ? audioTrack.fallbackSources ?? []
-      : playlistTrack.fallbackSources ?? []
-
-    return [
-      source,
-      ...fallbackSources,
-    ].map(sourceInput => this.audioSourceForInput(sourceInput))
+    return [track.source, ...(track.fallbackSources ?? [])].map(source => this.audioSourceForInput(source))
   }
 
   private audioSourceForInput(source: AudioSourceInput): AudioSource {
@@ -2256,8 +2190,9 @@ export class AudioPlayer {
     return this.playlistIndex >= 0 ? this.playlist[this.playlistIndex] : undefined
   }
 
-  private activeMediaSessionMetadata(): AudioMediaSessionMetadata | undefined {
-    return this.activePlaylistTrack()?.metadata ?? this.mediaSessionMetadata
+  // AI modified: internal decisions need the selected track, not a snapshot of every language.
+  private selectedAudioTrack(): AudioTrack | undefined {
+    return this.activePlaylistTrack()?.audioTracks?.find(track => track.id === this.selectedAudioTrackId)
   }
 
   private activePlaylistSource(): AudioSourceInput {
@@ -2266,7 +2201,7 @@ export class AudioPlayer {
       throw new GAudioError('SOURCE_UNAVAILABLE', 'Playlist track is required before selecting a playlist source')
     }
 
-    return this.getSelectedAudioTrack()?.source ?? playlistTrack.source
+    return this.selectedAudioTrack()?.source ?? playlistTrack.source
   }
 
   private defaultAudioTrackId(playlistTrack: AudioPlaylistTrack): string | undefined {
@@ -2307,7 +2242,11 @@ export class AudioPlayer {
   }
 
   private setState(state: PlaybackState): void {
-    if (this.isDisposed || this.state === state) {
+    if (this.isDisposed)
+      return
+    // AI modified: playing can resume after a seek without a change to the public state.
+    this.diagnostics?.recordState(state)
+    if (this.state === state) {
       return
     }
 
@@ -2326,10 +2265,6 @@ export class AudioPlayer {
       && state === this.state
       && loadRequestId === this.loadRequestId
       && playbackIntentId === this.playbackIntentId
-  }
-
-  private updateMediaSessionMetadata(): void {
-    this.mediaSession?.setMetadata(this.activeMediaSessionMetadata())
   }
 
   private updateMediaSessionPosition(): void {

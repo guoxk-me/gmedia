@@ -1,6 +1,5 @@
 // @env browser
 
-import type { GAudioErrorCode } from '../../errors/errors'
 import type {
   AdaptivePlaybackInfo,
   AdaptiveQualitySelection,
@@ -17,6 +16,7 @@ import type {
   MediaPlayerSettingClass,
   QualityChangeRenderedEvent,
 } from './dashjs-types'
+import { adaptiveErrorCode, canRecoverDashError, dashErrorCategory, DashVariantIds } from '@guoxk/media-core'
 import { MediaElementAudioEngine } from '../../engine/media-element-audio-engine'
 import { GAudioError } from '../../errors/errors'
 import { settingsWithChanges } from '../settings-with-changes'
@@ -55,6 +55,7 @@ export type DashErrorCodes = Pick<
   | 'MANIFEST_LOADER_LOADING_FAILURE_ERROR_CODE'
   | 'MANIFEST_LOADER_PARSING_FAILURE_ERROR_CODE'
   | 'SEGMENT_BASE_LOADER_ERROR_CODE'
+  | 'TIMED_TEXT_ERROR_ID_PARSE_CODE'
   | 'TIME_SYNC_FAILED_ERROR_CODE'
   | 'XLINK_LOADER_LOADING_FAILURE_ERROR_CODE'
 >
@@ -70,8 +71,7 @@ export class DashAudioEngine extends MediaElementAudioEngine {
   private pendingDashCleanup?: MediaPlayerClass
   private activeSource?: { url: string, playbackUrl: string }
   private adaptiveVariants: AdaptiveVariant[] = []
-  private readonly publicVariantIdsByVendorVariantId = new Map<string, string>()
-  private readonly vendorVariantIdsByPublicVariantId = new Map<string, string>()
+  private variantIds = new DashVariantIds()
   private adaptiveQualitySelection: AdaptiveQualitySelection = 'auto'
   private pendingManualVariantId?: string
   private hasStartedDisposal = false
@@ -138,9 +138,8 @@ export class DashAudioEngine extends MediaElementAudioEngine {
       return
     }
 
-    const isVariantAvailable = this.adaptiveVariants.some(variant => variant.id === variantId)
-    const vendorVariantId = this.vendorVariantIdsByPublicVariantId.get(variantId)
-    if (!isVariantAvailable || vendorVariantId === undefined) {
+    const vendorVariantId = this.variantIds.representationId(variantId)
+    if (vendorVariantId === undefined) {
       throw new GAudioError('ADAPTIVE_STREAM_ERROR', `DASH variant ${variantId} is unavailable`)
     }
 
@@ -251,37 +250,48 @@ export class DashAudioEngine extends MediaElementAudioEngine {
     // AI modified: match metadata against the session input even after the page URL changes.
     this.activeSource = { url, playbackUrl }
     this.adaptiveVariants = []
-    this.publicVariantIdsByVendorVariantId.clear()
-    this.vendorVariantIdsByPublicVariantId.clear()
+    this.variantIds = new DashVariantIds()
     this.adaptiveQualitySelection = 'auto'
     this.pendingManualVariantId = undefined
     const dashPlayer = this.createDashPlayer()
     this.dashPlayer = dashPlayer
     this.onDashInstanceChange(dashPlayer)
-    let hasInitializedStream = false
-    // AI modified: instance-bound listeners ignore queued events from a reset player after source replacement.
-    dashPlayer.on(this.dashEvents.STREAM_INITIALIZED, () => {
-      if (this.dashPlayer === dashPlayer) {
-        hasInitializedStream = true
-        this.refreshAdaptiveVariants()
-      }
+    let activePeriod: string | undefined
+    // AI modified: dash.js initializes preloaded periods before playback switches to them.
+    const activatePeriod = (periodId: string) => {
+      if (this.dashPlayer !== dashPlayer || activePeriod === periodId)
+        return
+      const stream = dashPlayer.getActiveStream()
+      if (stream && stream.getStreamId() !== periodId)
+        return
+      activePeriod = periodId
+      this.refreshAdaptiveVariants(periodId)
+    }
+    dashPlayer.on(this.dashEvents.STREAM_INITIALIZED, (event) => {
+      if (!event.error)
+        activatePeriod(event.streamInfo.id)
+    })
+    dashPlayer.on(this.dashEvents.PERIOD_SWITCH_COMPLETED, (event) => {
+      if (activePeriod !== undefined && event.toStreamInfo)
+        activatePeriod(event.toStreamInfo.id)
     })
     dashPlayer.on(this.dashEvents.STREAM_UPDATED, (payload) => {
       // AI modified: live MPD refreshes update only the active Period's public representations.
       if (
         this.dashPlayer === dashPlayer
-        && hasInitializedStream
+        && activePeriod !== undefined
         && 'streamInfo' in payload
         && typeof payload.streamInfo === 'object'
         && payload.streamInfo !== null
         && 'id' in payload.streamInfo
-        && payload.streamInfo.id === dashPlayer.getActiveStream()?.getStreamId()
+        && payload.streamInfo.id === activePeriod
+        && activePeriod === dashPlayer.getActiveStream()?.getStreamId()
       ) {
-        this.refreshAdaptiveVariants()
+        this.refreshAdaptiveVariants(activePeriod)
       }
     })
     dashPlayer.on(this.dashEvents.QUALITY_CHANGE_RENDERED, (payload: QualityChangeRenderedEvent) => {
-      if (this.dashPlayer === dashPlayer) {
+      if (this.dashPlayer === dashPlayer && (!payload.streamId || payload.streamId === activePeriod)) {
         this.handleQualityChangeRendered(payload)
       }
     })
@@ -314,8 +324,7 @@ export class DashAudioEngine extends MediaElementAudioEngine {
   protected override detachSourceUrl(): void {
     this.activeSource = undefined
     this.adaptiveVariants = []
-    this.publicVariantIdsByVendorVariantId.clear()
-    this.vendorVariantIdsByPublicVariantId.clear()
+    this.variantIds = new DashVariantIds()
     this.adaptiveQualitySelection = 'auto'
     this.pendingManualVariantId = undefined
     let firstDetachError: unknown
@@ -410,52 +419,17 @@ export class DashAudioEngine extends MediaElementAudioEngine {
     }
   }
 
-  private refreshAdaptiveVariants(): void {
-    const variants = this.dashPlayer?.getRepresentationsByType('audio') ?? []
-    const unassignedVendorVariantIds = new Set(
-      variants
-        .map(representation => representation.id)
-        .filter(vendorVariantId => !this.publicVariantIdsByVendorVariantId.has(vendorVariantId)),
-    )
-    const currentPublicVariantIds = new Set<string>()
-    this.adaptiveVariants = variants.map((representation) => {
-      const vendorVariantId = representation.id
-      let publicVariantId = this.publicVariantIdsByVendorVariantId.get(vendorVariantId)
-      if (publicVariantId === undefined) {
-        publicVariantId = vendorVariantId
-      }
-      if (
-        !this.publicVariantIdsByVendorVariantId.has(vendorVariantId)
-        && (
-          publicVariantId === 'auto'
-          || this.vendorVariantIdsByPublicVariantId.has(publicVariantId)
-        )
-      ) {
-        let collisionIndex = 0
-        do {
-          publicVariantId = `${vendorVariantId}:${collisionIndex}`
-          collisionIndex += 1
-        } while (
-          publicVariantId === 'auto'
-          || this.vendorVariantIdsByPublicVariantId.has(publicVariantId)
-          || unassignedVendorVariantIds.has(publicVariantId)
-        )
-      }
-      // AI modified: representation identities remain reserved for the full source lifecycle across manifest refreshes.
-      this.publicVariantIdsByVendorVariantId.set(vendorVariantId, publicVariantId)
-      this.vendorVariantIdsByPublicVariantId.set(publicVariantId, vendorVariantId)
-      unassignedVendorVariantIds.delete(vendorVariantId)
-      currentPublicVariantIds.add(publicVariantId)
-      // AI modified: construct this one-time field mapping directly instead of hiding it behind a copy-only helper.
-      return {
-        id: publicVariantId,
-        bitrate: representation.bandwidth,
-        codecs: representation.codecs ?? undefined,
-      }
-    })
+  private refreshAdaptiveVariants(periodId: string): void {
+    const variants = this.dashPlayer?.getRepresentationsByType('audio', periodId) ?? []
+    const ids = this.variantIds.refresh(variants)
+    this.adaptiveVariants = variants.map((representation, index) => ({
+      id: ids[index],
+      bitrate: representation.bandwidth,
+      codecs: representation.codecs ?? undefined,
+    }))
     if (
       this.adaptiveQualitySelection !== 'auto'
-      && !currentPublicVariantIds.has(this.adaptiveQualitySelection)
+      && this.variantIds.representationId(this.adaptiveQualitySelection) === undefined
     ) {
       // AI modified: a refreshed manifest cannot leave public state pinned to a representation that disappeared.
       this.dashPlayer?.updateSettings({
@@ -487,7 +461,7 @@ export class DashAudioEngine extends MediaElementAudioEngine {
 
     this.followDashQualityMode()
 
-    const variantId = this.publicVariantIdForVendorId(payload.newRepresentation?.id)
+    const variantId = this.variantIds.publicId(payload.newRepresentation?.id)
     const isManualSelection = variantId !== undefined && variantId === this.pendingManualVariantId
     if (isManualSelection) {
       this.pendingManualVariantId = undefined
@@ -496,7 +470,7 @@ export class DashAudioEngine extends MediaElementAudioEngine {
     this.events.emit('variantchange', {
       protocol: 'dash',
       implementation: 'dash.js',
-      previousVariantId: this.publicVariantIdForVendorId(payload.oldRepresentation?.id),
+      previousVariantId: this.variantIds.publicId(payload.oldRepresentation?.id),
       variantId,
       bitrate: payload.newRepresentation?.bandwidth,
       reason: isManualSelection
@@ -516,7 +490,7 @@ export class DashAudioEngine extends MediaElementAudioEngine {
       protocol: 'dash',
       implementation: 'dash.js',
       url: payload.request.url ?? undefined,
-      variantId: this.publicVariantIdForVendorId(payload.request.representationId),
+      variantId: this.variantIds.segmentId(payload.request),
       duration: payload.request.duration,
     })
   }
@@ -531,7 +505,7 @@ export class DashAudioEngine extends MediaElementAudioEngine {
       protocol: 'dash',
       implementation: 'dash.js',
       url: payload.request.url ?? undefined,
-      variantId: this.publicVariantIdForVendorId(payload.request.representationId),
+      variantId: this.variantIds.segmentId(payload.request),
       duration: payload.request.duration,
     })
   }
@@ -539,11 +513,10 @@ export class DashAudioEngine extends MediaElementAudioEngine {
   private readonly handleDashError = (payload: DashErrorEvent): void => {
     const dashPlayer = this.dashPlayer
     const category = this.errorCategory(payload)
-    // AI modified: dash.js continues after UTC timing failures and falls back to MPD defaults after failed XLink downloads.
+    // AI modified: use the same recoverable runtime codes as video while preserving legacy download events.
     const isRecoverable = typeof payload.error === 'object' && payload.error !== null
-      ? payload.error.code === this.dashErrorCodes.TIME_SYNC_FAILED_ERROR_CODE
-      || payload.error.code === this.dashErrorCodes.DOWNLOAD_ERROR_ID_XLINK_CODE
-      : category === 'segment' || category === 'network'
+      ? canRecoverDashError(payload.error.code, this.dashErrorCodes)
+      : payload.error === 'cc' || category === 'segment' || category === 'network'
     const isFatal = !isRecoverable
     const vendorErrorCode = this.dashErrorCode(payload)
     const streamError: AdaptiveStreamError = {
@@ -558,7 +531,7 @@ export class DashAudioEngine extends MediaElementAudioEngine {
 
     if (isFatal && dashPlayer === this.dashPlayer) {
       // AI modified: a stream listener's source replacement owns the next DASH load.
-      const errorCode = this.fatalErrorCode(category)
+      const errorCode = adaptiveErrorCode(category)
       const error = new GAudioError(errorCode, `DASH playback failed: ${vendorErrorCode ?? 'unknown error'}`, payload)
       this.events.emit('error', error)
       if (dashPlayer !== this.dashPlayer) {
@@ -567,13 +540,6 @@ export class DashAudioEngine extends MediaElementAudioEngine {
       }
       this.rejectActiveLoad(error)
     }
-  }
-
-  private publicVariantIdForVendorId(vendorVariantId: string | undefined): string | undefined {
-    if (vendorVariantId === undefined) {
-      return undefined
-    }
-    return this.publicVariantIdsByVendorVariantId.get(vendorVariantId) ?? vendorVariantId
   }
 
   private followDashQualityMode(): void {
@@ -589,7 +555,7 @@ export class DashAudioEngine extends MediaElementAudioEngine {
     }
     if (this.adaptiveQualitySelection === 'auto' && this.adaptiveVariants.length > 0) {
       const currentRepresentation = dashPlayer.getCurrentRepresentationForType('audio')
-      const variantId = this.publicVariantIdForVendorId(currentRepresentation?.id)
+      const variantId = this.variantIds.publicId(currentRepresentation?.id)
       if (variantId !== undefined && this.adaptiveVariants.some(variant => variant.id === variantId)) {
         this.adaptiveQualitySelection = variantId
       }
@@ -597,6 +563,10 @@ export class DashAudioEngine extends MediaElementAudioEngine {
   }
 
   private errorCategory(payload: DashErrorEvent): AdaptiveStreamError['category'] {
+    // AI modified: legacy caption events describe the same media failure as timed text parsing.
+    if (payload.error === 'cc') {
+      return 'media'
+    }
     if (payload.error === 'manifestError') {
       return 'manifest'
     }
@@ -610,13 +580,7 @@ export class DashAudioEngine extends MediaElementAudioEngine {
         : 'network'
     }
     if (typeof payload.error === 'object' && payload.error !== null) {
-      if (this.isManifestErrorCode(payload.error.code)) {
-        return 'manifest'
-      }
-      if (this.isSegmentErrorCode(payload.error.code)) {
-        return 'segment'
-      }
-      return 'media'
+      return dashErrorCategory(payload.error.code, this.dashErrorCodes)
     }
     return 'other'
   }
@@ -629,39 +593,5 @@ export class DashAudioEngine extends MediaElementAudioEngine {
       return String(payload.event.id)
     }
     return payload.error
-  }
-
-  private isManifestErrorCode(errorCode: number): boolean {
-    const codes = this.dashErrorCodes
-    // AI modified: manifest and linked-manifest failures retain the stable MANIFEST_ERROR boundary.
-    return errorCode === codes.MANIFEST_LOADER_PARSING_FAILURE_ERROR_CODE
-      || errorCode === codes.MANIFEST_LOADER_LOADING_FAILURE_ERROR_CODE
-      || errorCode === codes.XLINK_LOADER_LOADING_FAILURE_ERROR_CODE
-      || errorCode === codes.DOWNLOAD_ERROR_ID_MANIFEST_CODE
-      || errorCode === codes.DOWNLOAD_ERROR_ID_XLINK_CODE
-      || errorCode === codes.MANIFEST_ERROR_ID_PARSE_CODE
-      || errorCode === codes.MANIFEST_ERROR_ID_NOSTREAMS_CODE
-      || errorCode === codes.MANIFEST_ERROR_ID_MULTIPLEXED_CODE
-  }
-
-  private isSegmentErrorCode(errorCode: number): boolean {
-    const codes = this.dashErrorCodes
-    // AI modified: fatal index, initialization, and media requests share the stable SEGMENT_ERROR boundary.
-    return errorCode === codes.SEGMENT_BASE_LOADER_ERROR_CODE
-      || errorCode === codes.FRAGMENT_LOADER_LOADING_FAILURE_ERROR_CODE
-      || errorCode === codes.FRAGMENT_LOADER_NULL_REQUEST_ERROR_CODE
-      || errorCode === codes.DOWNLOAD_ERROR_ID_SIDX_CODE
-      || errorCode === codes.DOWNLOAD_ERROR_ID_CONTENT_CODE
-      || errorCode === codes.DOWNLOAD_ERROR_ID_INITIALIZATION_CODE
-  }
-
-  private fatalErrorCode(category: AdaptiveStreamError['category']): GAudioErrorCode {
-    if (category === 'manifest') {
-      return 'MANIFEST_ERROR'
-    }
-    if (category === 'segment') {
-      return 'SEGMENT_ERROR'
-    }
-    return 'ADAPTIVE_STREAM_ERROR'
   }
 }

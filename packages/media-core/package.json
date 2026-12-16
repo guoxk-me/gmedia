@@ -1,12 +1,42 @@
 {
   "name": "@guoxk/media-core",
   "type": "module",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.1.0",
+  "description": "Shared browser media utilities for playback diagnostics, recovery, adaptive streaming and Media Session coordination.",
+  "license": "MIT",
+  "homepage": "https://github.com/guoxk-me/gmedia/tree/main/packages/media-core#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/guoxk-me/gmedia.git",
+    "directory": "packages/media-core"
+  },
+  "bugs": {
+    "url": "https://github.com/guoxk-me/gmedia/issues"
+  },
   "sideEffects": false,
   "exports": {
     ".": "./src/index.ts"
   },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "CHANGELOG.md",
+    "LICENSE",
+    "README.md",
+    "dist",
+    "src/adaptive-errors.ts",
+    "src/adaptive-variant-ids.ts",
+    "src/engine-operation-gate.ts",
+    "src/event-listeners.ts",
+    "src/hls-live-latency.ts",
+    "src/index.ts",
+    "src/media-element.ts",
+    "src/media-protocol.ts",
+    "src/media-session.ts",
+    "src/playback-diagnostics.ts",
+    "src/release-resources.ts",
+    "src/source-recovery.ts"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "coverage": "vitest run --coverage",
@@ -19,5 +49,15 @@
     "@types/node": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"
+  },
+  "publishConfig": {
+    "access": "public",
+    "tag": "next",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    }
   }
 }

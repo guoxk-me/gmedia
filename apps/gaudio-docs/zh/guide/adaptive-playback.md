@@ -4,7 +4,7 @@ GAudio 把自适应流作为可选能力。导入根入口 `@guoxk/gaudio` 不�
 
 ## 安装
 
-新包发布前请使用本仓库的工作区构建产物。通过 `npm view @guoxk/gaudio dist-tags` 确认已有 `next` 版本后，再运行以下命令。
+使用 `next` 标签安装预览版。可通过 `npm view @guoxk/gaudio dist-tags` 查看可用标签。
 
 只安装实际使用的协议依赖：
 
@@ -188,6 +188,8 @@ Preset 会配置音频 VOD 的缓冲、内存限制、ABR 估计、请求超时�
 
 对于 HLS，浏览器原生播放不会使用 `hls.js` 构造配置。需要强制应用直播或长音频 HLS 调优时，请使用 `playbackStrategy: 'hls-first'` 或 `'hls-only'`。
 
+HLS 直播预设按分片数控制延迟。使用 `hls.js` 时，可传入 `config: { liveSyncDuration: 4, liveMaxLatencyDuration: 12 }` 改用秒数。最大延迟应大于目标延迟，同一次配置中请只使用一种单位。通过 `updateConfig()` 切换单位时，适配器会移除之前使用的另一组延迟设置。
+
 浏览器 media element 能直接播放的 Icecast 和 Shoutcast 流目前应走普通 `media` 路径。专门的 Icecast/Shoutcast metadata 和重连 helper 属于后续独立 adapter 范围。
 
 ## 自动音质切换
@@ -207,6 +209,8 @@ player.on('variantchange', ({ variantId, bitrate, reason }) => {
   console.log(variantId, bitrate, reason) // reason 是 'initial'、'automatic' 或 'manual'
 })
 ```
+
+DASH 时钟同步失败、可选 XLink 下载失败或字幕解析失败时，播放器通过 `streamerror` 上报 `isFatal: false`。此时可让 dash.js 继续播放。若后续清单加载失败，播放器会先尝试剩余的备用源，全部失败后才发出 `error`。
 
 原生 HLS 可以发出 `adaptivechange`，但通常不暴露 vendor 级 manifest、variant、segment 或可恢复错误细节。
 
@@ -231,6 +235,8 @@ await player.setAdaptiveQuality('auto')
 ```
 
 Variant 顺序由 implementation 决定，不代表音质排名。音质顺序有意义时，应按 `bitrate` 选择或排序。
+
+DASH 预加载下一时段（Period）时，当前档位列表保持不变。进入新时段后，播放器通过 `manifestloaded` 发布新列表。如果手动选择的档位已消失，播放器会恢复自动选择。
 
 Vendor 接受指定 variant 后，手动音质选择会发出 `reason: 'manual'` 的 `variantchange`。原生 HLS 不暴露等价 level 控制，因此 active implementation 是浏览器原生 HLS 时，手动选择可能以 `PROTOCOL_UNSUPPORTED` 拒绝。
 

@@ -132,6 +132,33 @@ describe('native video sessions', () => {
     },
   )
 
+  it.each(['load', 'seek'])('ignores a detached network failure during the next %s but reports a new failure', async (operation) => {
+    const { engine, element } = nativePlayer()
+    const errors = vi.fn()
+    engine.on('error', errors)
+    await loadMetadata(engine, element, '/old')
+    const detached = { code: 2, message: 'Old connection failed' } as MediaError
+    element.error = detached
+    const loading = engine.load(new HttpVideoSource('/replacement'))
+    await vi.waitFor(() => expect(element.src).toBe('/replacement'), { interval: 1 })
+    if (operation === 'seek') {
+      element.receiveMetadata()
+      await loading
+    }
+    const pending = operation === 'load' ? loading : engine.seek(4)
+    const failure = pending.catch((error: unknown) => error)
+    // AI modified: the detached media error can be dispatched on the reused element after a retry.
+    element.error = detached
+    element.dispatchEvent(new Event('error'))
+    const current = { code: 2, message: 'New connection failed' } as MediaError
+    element.error = current
+    element.dispatchEvent(new Event('error'))
+    const reported = await failure
+    expect(reported).toMatchObject({ code: 'NETWORK_ERROR', cause: current })
+    expect(errors).toHaveBeenCalledExactlyOnceWith(reported)
+    engine.dispose()
+  })
+
   it('forwards frame dimensions and buffered ranges only for the active session', async () => {
     const { engine, element } = nativePlayer()
     await loadMetadata(engine, element)
@@ -176,6 +203,9 @@ describe('native video sessions', () => {
 
   it('waits for the first drawable frame after seeked and cancels the superseded callback', async () => {
     const { engine, element } = nativePlayer()
+    await loadMetadata(engine, element, '/old')
+    const detached = { code: 2, message: 'Previous connection failed' } as MediaError
+    element.error = detached
     await loadMetadata(engine, element)
     const video = element.asVideoElement()
     const callbacks: VideoFrameRequestCallback[] = []
@@ -192,6 +222,9 @@ describe('native video sessions', () => {
     await first
     expect(video.cancelVideoFrameCallback).toHaveBeenCalledWith(1)
     expect(reached).not.toHaveBeenCalled()
+    // AI modified: a late error must not abort the paused frame after seeked.
+    element.error = detached
+    element.dispatchEvent(new Event('error'))
     callbacks[1](0, { mediaTime: 3 } as VideoFrameCallbackMetadata)
     await latest
     expect(reached).toHaveBeenCalledOnce()
@@ -234,7 +267,42 @@ describe('native video sessions', () => {
     engine.dispose()
   })
 
-  it('finishes a paused seek when the first frame is counted after seeked without a video callback', async () => {
+  it('finishes a paused seek when the page hides after seeked but before the first paint', async () => {
+    const { engine, element } = nativePlayer()
+    await loadMetadata(engine, element)
+    const video = element.asVideoElement()
+    const owner = Object.assign(new EventTarget(), {
+      hidden: false,
+      defaultView: { requestAnimationFrame: vi.fn(() => 8), cancelAnimationFrame: vi.fn() },
+    })
+    Object.defineProperty(video, 'ownerDocument', { value: owner })
+    video.getVideoPlaybackQuality = () => ({ creationTime: 0, totalVideoFrames: 0, droppedVideoFrames: 0, corruptedVideoFrames: 0 })
+    video.requestVideoFrameCallback = () => 7
+    video.cancelVideoFrameCallback = vi.fn()
+    vi.useFakeTimers()
+    try {
+      const seek = engine.seek(3).catch((error: unknown) => error)
+      element.finishSeek()
+      await Promise.resolve()
+      expect(owner.defaultView.requestAnimationFrame).toHaveBeenCalledOnce()
+      // AI modified: the background tab can suspend both presentation callbacks after a successful seek.
+      owner.hidden = true
+      owner.dispatchEvent(new Event('visibilitychange'))
+      await vi.advanceTimersByTimeAsync(6000)
+      expect(await seek).toBeUndefined()
+      expect(video.cancelVideoFrameCallback).toHaveBeenCalledExactlyOnceWith(7)
+      expect(owner.defaultView.cancelAnimationFrame).toHaveBeenCalledExactlyOnceWith(8)
+      owner.hidden = false
+      owner.dispatchEvent(new Event('visibilitychange'))
+      expect(engine.isPaused()).toBe(true)
+      expect(engine.getCurrentTime()).toBe(3)
+    } finally {
+      vi.useRealTimers()
+      engine.dispose()
+    }
+  })
+
+  it.each(['totalVideoFrames', 'mozDecodedFrames', 'VideoFrame'])('finishes a paused seek when %s confirms a frame without a video callback', async (counter) => {
     const { engine, element } = nativePlayer()
     await loadMetadata(engine, element)
     const video = element.asVideoElement()
@@ -243,8 +311,16 @@ describe('native video sessions', () => {
     video.requestVideoFrameCallback = () => 7
     video.cancelVideoFrameCallback = vi.fn()
     const paints: FrameRequestCallback[] = []
+    const close = vi.fn()
+    const probe = vi.fn(class {
+      constructor() {
+        if (counter !== 'VideoFrame') throw new Error('Frame unavailable')
+      }
+
+      close = close
+    })
     const owner = Object.assign(new EventTarget(), {
-      defaultView: { requestAnimationFrame: (paint: FrameRequestCallback) => paints.push(paint), cancelAnimationFrame: vi.fn() },
+      defaultView: { VideoFrame: probe, requestAnimationFrame: (paint: FrameRequestCallback) => paints.push(paint), cancelAnimationFrame: vi.fn() },
     })
     Object.defineProperty(video, 'ownerDocument', { value: owner })
     const reached = vi.fn()
@@ -253,12 +329,17 @@ describe('native video sessions', () => {
     await Promise.resolve()
     paints[0](16)
     paints[1](32)
-    await Promise.resolve()
-    expect(video.cancelVideoFrameCallback).not.toHaveBeenCalled()
-    totalVideoFrames = 2
-    paints[2](48)
-    paints[3](64)
+    if (counter !== 'VideoFrame') {
+      await Promise.resolve()
+      expect(video.cancelVideoFrameCallback).not.toHaveBeenCalled()
+      if (counter === 'mozDecodedFrames') Object.defineProperty(video, 'mozDecodedFrames', { value: 2 })
+      else totalVideoFrames = 2
+      paints[2](48)
+      paints[3](64)
+    }
     await seek
+    expect(probe).toHaveBeenCalledExactlyOnceWith(video)
+    expect(close).toHaveBeenCalledTimes(counter === 'VideoFrame' ? 1 : 0)
     expect(reached).toHaveBeenCalledOnce()
     expect(video.cancelVideoFrameCallback).toHaveBeenCalledWith(7)
     engine.dispose()

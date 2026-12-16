@@ -1,12 +1,33 @@
+import { isDetachedError } from '../engine/media-element-errors'
 import { GVideoError } from '../errors/errors'
+
+function hasDrawableFrame(element: HTMLVideoElement): boolean {
+  if (element.getVideoPlaybackQuality?.().totalVideoFrames !== 0) return true
+  // AI modified: paused Firefox can decode a drawable frame without counting a compositor presentation.
+  return element.readyState >= 2 && !element.seeking && 'mozDecodedFrames' in element
+    && typeof element.mozDecodedFrames === 'number' && element.mozDecodedFrames > 0
+}
+
+// AI modified: paused WebKit can expose a decoded MP4 frame without incrementing either presentation signal.
+function canReadPausedFrame(element: HTMLVideoElement): boolean {
+  const Frame = element.ownerDocument?.defaultView?.VideoFrame
+  if (!Frame || !element.paused || element.seeking || element.readyState < 2) return false
+  try {
+    new Frame(element).close()
+    return true
+  } catch {
+    // Cross-origin media or a pending decode still needs the normal presentation callbacks.
+    return false
+  }
+}
 
 // AI modified: Chromium can report HAVE_ENOUGH_DATA before the compositor has a first frame.
 export function needsFramePresentation(element: HTMLVideoElement, didSeek = false): boolean {
-  return element.readyState >= 2 && element.videoWidth > 0 && (didSeek || element.getVideoPlaybackQuality?.().totalVideoFrames === 0)
+  return element.readyState >= 2 && element.videoWidth > 0 && (didSeek || !hasDrawableFrame(element))
     && typeof element.requestVideoFrameCallback === 'function' && typeof element.cancelVideoFrameCallback === 'function'
 }
 
-export async function waitForFramePresentation(element: HTMLVideoElement, signal?: AbortSignal): Promise<void> {
+export async function waitForFramePresentation(element: HTMLVideoElement, purpose: 'seek' | 'capture', signal?: AbortSignal): Promise<void> {
   const listeners = new AbortController()
   const view = element.ownerDocument?.defaultView
   let paint: number | undefined
@@ -21,15 +42,20 @@ export async function waitForFramePresentation(element: HTMLVideoElement, signal
       if (signal?.aborted) return abort()
       signal?.addEventListener('abort', abort, options)
       element.addEventListener('emptied', cancel, options)
-      element.addEventListener('error', cancel, options)
+      // AI modified: the old source's queued error cannot cancel the replacement frame.
+      element.addEventListener('error', () => {
+        if (!isDetachedError(element)) cancel()
+      }, options)
       element.addEventListener('seeking', () => {
         if (element.seeking) reject(new GVideoError('SEEK_ABORTED', 'The requested frame was superseded'))
       }, options)
       callback = element.requestVideoFrameCallback(() => resolve())
       if (view) {
         // AI modified: WebKit may count the paused frame after seeked without another video callback.
+        let didProbe = false
         const checkPresentation = () => {
-          if (element.getVideoPlaybackQuality?.().totalVideoFrames === 0) {
+          if (!hasDrawableFrame(element) && (didProbe || !canReadPausedFrame(element))) {
+            didProbe = true
             paint = view.requestAnimationFrame(checkPresentation)
             return
           }
@@ -37,7 +63,8 @@ export async function waitForFramePresentation(element: HTMLVideoElement, signal
         }
         paint = view.requestAnimationFrame(checkPresentation)
         element.ownerDocument.addEventListener('visibilitychange', () => {
-          if (element.ownerDocument.hidden && element.getVideoPlaybackQuality?.().totalVideoFrames !== 0) resolve()
+          // AI modified: after seeked, hiding the page can suspend both callbacks. Captures still need pixels.
+          if (element.ownerDocument.hidden && (purpose === 'seek' || hasDrawableFrame(element))) resolve()
         }, options)
       }
       timeout = setTimeout(() => reject(new GVideoError('RENDER_ERROR', 'No frame was presented within 5 seconds')), 5000)

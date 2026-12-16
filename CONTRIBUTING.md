@@ -24,6 +24,8 @@ pnpm run test
 pnpm run coverage
 pnpm run build
 pnpm exec playwright test --config playwright.video.config.ts
+pnpm exec playwright test --config playwright.video.config.ts --browser=firefox player-controller.spec.ts
+pnpm exec playwright test --config playwright.video.config.ts --browser=webkit player-controller.spec.ts
 pnpm run test:browser:core
 DOCS_E2E_USE_EXISTING_BUILD=true pnpm run e2e
 pnpm run benchmark

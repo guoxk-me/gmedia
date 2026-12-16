@@ -3,6 +3,7 @@ import type { VideoProtocol, VideoSource } from '../source/video-source'
 import type { VideoEngine, VideoEngineEvents } from './video-engine'
 import type { VideoEngineAdapter } from './video-engine-adapter'
 import type { VideoFormatSupport, PreloadMode, TimeRange, VideoMetadata } from './video-engine-types'
+import { releaseResources } from '@guoxk/media-core'
 import { GVideoError } from '../errors/errors'
 import { EventEmitter } from '../events/event-emitter'
 import { videoProtocolForMimeType, resolveVideoProtocol } from '../source/video-protocol'
@@ -47,7 +48,8 @@ export class VideoEngineRouter implements VideoEngine {
   private activeProtocol?: VideoProtocol
   private isDisposed = false
   private engineGeneration = 0
-  private removeEngineListeners: Array<() => void> = []
+  private readonly engineCleanup: Array<() => void> = []
+  private isReleasing = false
 
   constructor(options: VideoEngineRouterOptions = {}) {
     this.mediaEngineFactory = options.mediaEngineFactory ?? (() => new MediaElementVideoEngine())
@@ -260,21 +262,31 @@ export class VideoEngineRouter implements VideoEngine {
   }
 
   dispose(): void {
-    if (this.isDisposed) return
+    if (this.isReleasing) return
     this.isDisposed = true
-    this.engineGeneration += 1
-    this.removeActiveEngineListeners()
-    this.activeEngine?.dispose()
+    this.events.clear()
+    this.releaseActiveEngine()
+    // AI modified: retain ownership through failed cleanup and never release a subsequent owner's adapter.
+    for (const adapter of this.adapters.values()) adapterOwners.delete(adapter)
+    this.adapters.clear()
+  }
+
+  private releaseActiveEngine(): void {
+    this.engineGeneration++
+    const engine = this.activeEngine
     this.activeEngine = undefined
     this.activeProtocol = undefined
-    for (const adapter of this.adapters.values()) {
-      adapterOwners.delete(adapter)
+    if (engine) this.engineCleanup.push(() => engine.dispose())
+    this.isReleasing = true
+    try {
+      releaseResources(this.engineCleanup)
+    } finally {
+      this.isReleasing = false
     }
-    this.events.clear()
   }
 
   private engineForProtocol(protocol: VideoProtocol): VideoEngine {
-    if (this.isDisposed) {
+    if (this.isDisposed || this.isReleasing) {
       throw new GVideoError('ENGINE_ERROR', 'The video engine router has been disposed')
     }
     if (this.activeEngine && this.activeProtocol === protocol) {
@@ -301,22 +313,23 @@ export class VideoEngineRouter implements VideoEngine {
   }
 
   private replaceActiveEngine(engine: VideoEngine, protocol: VideoProtocol): void {
-    // AI modified: advance the generation before disposal so late vendor events cannot reach the player.
-    this.engineGeneration += 1
-    this.removeActiveEngineListeners()
-    const previousEngine = this.activeEngine
-    this.activeEngine = undefined
-    this.activeProtocol = undefined
+    // AI modified: keep provisional listeners separate so a failed switch can release both engines.
+    const listeners: Array<() => void> = []
     try {
-      previousEngine?.dispose()
+      this.releaseActiveEngine()
       this.applySettings(engine)
-      this.bindActiveEngineEvents(engine, this.engineGeneration)
+      this.bindActiveEngineEvents(engine, this.engineGeneration, listeners)
     } catch (cause) {
-      // AI modified: an adapter that rejects these settings must not be reused on a retry.
-      this.removeActiveEngineListeners()
-      engine.dispose()
+      this.engineGeneration++
+      listeners.push(() => engine.dispose())
+      try {
+        releaseResources(listeners)
+      } catch {
+        this.engineCleanup.push(...listeners)
+      }
       throw cause
     }
+    this.engineCleanup.push(...listeners)
     this.activeEngine = engine
     this.activeProtocol = protocol
   }
@@ -332,26 +345,19 @@ export class VideoEngineRouter implements VideoEngine {
     engine.setPlaysInline(this.settings.playsInline)
   }
 
-  private bindActiveEngineEvents(engine: VideoEngine, generation: number): void {
+  private bindActiveEngineEvents(engine: VideoEngine, generation: number, listeners: Array<() => void>): void {
     const forward = <EventName extends keyof VideoEngineEvents>(eventName: EventName): void => {
       const removeListener = engine.on(eventName, (payload) => {
         if (generation === this.engineGeneration) {
           this.events.emit(eventName, payload)
         }
       })
-      this.removeEngineListeners.push(removeListener)
+      listeners.push(removeListener)
     }
 
     for (const eventName of videoEngineEventNames) {
       forward(eventName)
     }
-  }
-
-  private removeActiveEngineListeners(): void {
-    for (const removeListener of this.removeEngineListeners) {
-      removeListener()
-    }
-    this.removeEngineListeners = []
   }
 
   private requireActiveEngine(): VideoEngine {

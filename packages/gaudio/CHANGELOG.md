@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.6.0 - 2026-12-16
+
+- Avoid redundant range copies during playback and create cancellation errors only for matching pending controls. Reduce the size of bundled player internals.
+- Reject exact native seeks with `SOURCE_UNAVAILABLE` when the browser falls back to the start or a buffered edge. Keep the loaded source playable.
+- Skip unused native HLS and Media Source checks when the preferred implementation is available.
+- Avoid retaining ordinary representation IDs from past DASH periods during long live streams.
+- Keep DASH audio playable after timed text errors and report them through `streamerror`.
+- Release disposed players even when custom engines retain unresolved operations. Avoid rescanning retired HLS quality IDs during live playback.
+- Add `AudioPlayer.getPlaybackDiagnostics()` for per-load readiness, first playback, stalls and backup attempts.
+- Classify DASH clock synchronization failures as recoverable network diagnostics and retain the original vendor event.
+- Allow live HLS latency in seconds without mixing in the preset's segment counts.
+- Refresh DASH quality choices on period switches and ignore quality events from inactive periods.
+- Skip stale recovery seeks when an engine reports a fatal error while reading the backup timeline.
+- Recover from fatal playback errors using the remaining sources of the selected playlist track or language. Restore seekable positions and honor newer controls.
+- Settle pending seek and quality requests when a source fails or is replaced.
+
 ## 0.5.1 - 2026-12-16
 
 - Fixed native relative URL loads hanging after a route change in both `AudioPlayer` and `LiteAudioPlayer`.

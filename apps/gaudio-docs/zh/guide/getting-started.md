@@ -4,7 +4,7 @@ GAudio 目前处于预发布阶段。公共 API 已有类型与文档，但首�
 
 ## 安装
 
-新包发布前请使用本仓库的工作区构建产物。通过 `npm view @guoxk/gaudio dist-tags` 确认已有 `next` 版本后，再运行以下命令。
+使用 `next` 标签安装预览版。可通过 `npm view @guoxk/gaudio dist-tags` 查看可用标签。
 
 普通浏览器音频只需要安装核心包：
 

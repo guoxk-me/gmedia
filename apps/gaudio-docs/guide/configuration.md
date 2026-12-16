@@ -4,7 +4,7 @@ This page collects the configuration surface in one place. Use it as a checklist
 
 ## Install only what you use
 
-Use the workspace build until the scoped package is published. Check `npm view @guoxk/gaudio dist-tags` for the `next` tag before running the commands below.
+Use the `next` tag for the preview release. Check available tags with `npm view @guoxk/gaudio dist-tags`.
 
 ```bash
 pnpm add @guoxk/gaudio@next
@@ -153,7 +153,7 @@ player.setPlaylist(
 | Field or option | Type | Default | Notes |
 | --- | --- | --- | --- |
 | `AudioPlaylistTrack.source` | `AudioSourceInput` | required | Primary source for the track. |
-| `fallbackSources` | `readonly AudioSourceInput[]` | `[]` | Tried in order if the primary source fails to load. |
+| `fallbackSources` | `readonly AudioSourceInput[]` | `[]` | Tried in order on load failure or fatal playback errors. |
 | `metadata` | `AudioMediaSessionMetadata` | `undefined` | Track-specific Media Session metadata. |
 | `audioTracks` | `readonly AudioTrack[]` | `undefined` | Alternate language or companion audio sources. |
 | `defaultAudioTrackId` | `string` | first audio track | Initial alternate audio track when present. |

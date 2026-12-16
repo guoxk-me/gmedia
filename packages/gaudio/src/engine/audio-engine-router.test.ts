@@ -741,10 +741,14 @@ describe('audioEngineRouter', () => {
       const router = new AudioEngineRouter({ mediaEngineFactory: () => engine })
       await router.load(new HttpAudioSource('/episode.mp3'))
 
-      const playing = router.play()
+      const playing = router.play().catch((error: unknown) => error)
+      const concurrent = router.play().catch((error: unknown) => error)
       router[control]()
 
-      await expect(playing).rejects.toMatchObject({ code: 'LOAD_ABORTED' })
+      // AI modified: one interruption owns the cancellation of every matching in-flight request.
+      const cancellation = await playing
+      expect(cancellation).toMatchObject({ code: 'LOAD_ABORTED' })
+      expect(await concurrent).toBe(cancellation)
       engine.failPlayback(new Error(`Late playback rejection after ${control}`))
       await Promise.resolve()
     },

@@ -1,12 +1,18 @@
 # Releasing GMedia packages
 
-[Release package](.github/workflows/release.yml) handles one package per manual run. Each package owns its version, changelog, npm dist-tags and Git tags. The workflow rejects private packages, including `media-core` and `gplayer`.
+[Release package](.github/workflows/release.yml) handles one package per manual run. Each package owns its version, changelog, npm dist-tags and Git tags. The workflow rejects private packages.
 
 | Workflow choice | npm package | Version and release notes | Example annotated tag |
 | --- | --- | --- | --- |
-| gaudio | `@guoxk/gaudio` | [Manifest](packages/gaudio/package.json) · [Changelog](packages/gaudio/CHANGELOG.md) | `gaudio@0.5.2` |
+| media-core | `@guoxk/media-core` | [Manifest](packages/media-core/package.json) · [Changelog](packages/media-core/CHANGELOG.md) | `media-core@0.1.0` |
+| gaudio | `@guoxk/gaudio` | [Manifest](packages/gaudio/package.json) · [Changelog](packages/gaudio/CHANGELOG.md) | `gaudio@0.6.0` |
 | gvideo | `@guoxk/gvideo` | [Manifest](packages/gvideo/package.json) · [Changelog](packages/gvideo/CHANGELOG.md) | `gvideo@0.1.0` |
+| gplayer | `@guoxk/gplayer` | [Manifest](packages/gplayer/package.json) · [Changelog](packages/gplayer/CHANGELOG.md) | `gplayer@0.1.0` |
 | gplayer-vue | `@guoxk/gplayer-vue` | [Manifest](packages/gplayer-vue/package.json) · [Changelog](packages/gplayer-vue/CHANGELOG.md) | `gplayer-vue@0.1.0` |
+
+Use `next` for the first standalone release of `@guoxk/media-core@0.1.0`. Pack with pnpm so the workspace source entry is replaced by compiled ESM and declarations. Both SDKs still bundle the helpers.
+
+The first headless controller candidate is `@guoxk/gplayer@0.1.0`. Select `gplayer` and `next` for both rehearsal and publication. The workflow rejects `latest` for this version. The previous Vue components and stylesheet use `@guoxk/gplayer-vue` and `@guoxk/gplayer-vue/style.css`. Confirm scope ownership and the migration notice before releasing. A registry 404 alone does not establish publish access.
 
 Do not assume any external setting is already configured. Confirm each prerequisite before the first release and after ownership or credential changes.
 
@@ -71,6 +77,7 @@ Make the migration as a reviewed workflow change. Remove the explicit `NPM_TOKEN
    pnpm run test
    pnpm run coverage
    pnpm run build
+   pnpm run verify:gplayer
    pnpm exec playwright install chromium firefox webkit
    pnpm exec playwright test --config playwright.video.config.ts
    pnpm run test:browser:core
@@ -99,6 +106,8 @@ The dry run accepts either a first `## [Unreleased]` section or a finalized firs
 
 Package-consumer verification deliberately separates Node.js packaging guarantees from browser playback:
 
+- For Media Core on Node.js 24, verify that an isolated install resolves the compiled ESM entry, includes its declarations and runs media helpers without a DOM.
+- For GPlayer on Node.js 24, the controller tarball must import on its own as ESM without Vue, a DOM or either SDK. The verifier checks package contents and source maps, then installs both local SDK tarballs alongside it. It compiles a strict consumer with NodeNext and Bundler resolution and runs the same example to verify original error objects, snapshot delivery and disposal. To check an existing archive after a workspace build, run `node tooling/verify-gplayer-package.mjs path/to/guoxk-gplayer-0.1.0.tgz`.
 - For GVideo and GPlayer Vue, a Node.js 24 consumer installs the selected archive without optional peers and exercises ESM and CommonJS, including the thumbnails or CSS entry. The browser suite verifies the bundled demo streams.
 - For GAudio on Node.js 24, a clean consumer installs the tarball with `hls.js`, `dashjs`, TypeScript 5.8.3, and the current project compiler. It verifies that both optional peers resolve, imports the `@guoxk/gaudio`, `@guoxk/gaudio/lite`, `@guoxk/gaudio/hls`, and `@guoxk/gaudio/dash` ESM and CommonJS entry points, and compiles external `.mts` and `.cts` consumers against the published declarations. TypeScript 5.8 is the supported compiler floor.
 - For GAudio on Node.js 18, a clean consumer installs the same tarball without optional peers. It verifies the ESM and CommonJS entry points and the stable `ADAPTER_UNAVAILABLE` errors produced when lazy HLS or DASH loading cannot find its peer. Node.js 18 is EOL; this is only a packed-artifact/SSR compatibility floor and is not a recommendation for new secure deployments.

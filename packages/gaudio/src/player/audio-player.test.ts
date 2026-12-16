@@ -5,15 +5,15 @@ import type { AudioEngineAdapter } from '../engine/audio-engine-adapter'
 import type { AudioFormatSupport, PreloadMode, TimeRange } from '../engine/audio-engine-types'
 import type { AudioSource } from '../source/audio-source'
 import type { PlaybackState } from './audio-player-options'
+import { createEngineOperationGate } from '@guoxk/media-core'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { audioEngineEventNames } from '../engine/audio-engine'
 import { AudioEngineRouter } from '../engine/audio-engine-router'
-import { createEngineOperationGate } from '../engine/engine-operation-gate'
 import { MediaElementAudioEngine } from '../engine/media-element-audio-engine'
 import { GAudioError } from '../errors/errors'
 import { EventEmitter } from '../events/event-emitter'
 import { FakeAudioEngine } from '../test-support/fake-audio-engine'
-import { FakeAudioElement } from '../test-support/fake-media'
+import { FakeAudioElement, FakeTimeRanges } from '../test-support/fake-media'
 import { AudioPlayer } from './audio-player'
 import { BrowserMediaSession } from './browser-media-session'
 
@@ -776,6 +776,43 @@ afterEach(() => {
 })
 
 describe('audioPlayer', () => {
+  it('keeps player controls usable through a forwarding proxy', async () => {
+    // AI modified: native private receiver checks must stay inside owned internals.
+    const player = new Proxy(new AudioPlayer({ source: '/track.mp3' }, new FakeAudioEngine()), {})
+    player.setVolume(0.4)
+    await player.load()
+    await player.seek(10)
+    expect(player.getVolume()).toBe(0.4)
+    expect(player.getCurrentTime()).toBe(10)
+    expect(player.getPlaybackDiagnostics()?.readyMs).toBeGreaterThanOrEqual(0)
+    await player.dispose()
+  })
+
+  it('passes a fresh native range snapshot through both layers and isolates custom overrides', async () => {
+    const element = new FakeAudioElement()
+    element.buffered = new FakeTimeRanges([{ start: 0, end: 30 }])
+    element.load = () => {
+      if (element.src)
+        queueMicrotask(() => element.dispatchEvent(new Event('loadedmetadata')))
+    }
+    const native = vi.spyOn(MediaElementAudioEngine.prototype, 'getBufferedRanges')
+    const engine = new MediaElementAudioEngine(element as unknown as HTMLAudioElement)
+    const router = new AudioEngineRouter({ mediaEngineFactory: () => engine })
+    const player = new AudioPlayer({ source: '/track.mp3' }, router)
+    await player.load()
+    const ranges = player.getBufferedRanges()
+    expect(ranges).toBe(native.mock.results.at(-1)?.value)
+    ranges[0].end = 1
+    expect(player.getBufferedRanges()).toEqual([{ start: 0, end: 30 }])
+
+    // AI modified: a custom engine can reuse storage even when it inherits native playback.
+    const shared = [{ start: 0, end: 60 }]
+    engine.getBufferedRanges = () => shared
+    player.getBufferedRanges()[0].end = 2
+    expect(shared[0].end).toBe(60)
+    await player.dispose()
+  })
+
   it.each(['direct', 'router'] as const)('supports a %s engine with only the required playback contract', async (integration) => {
     const engine = new TimelineAudioEngine()
     const playerEngine = integration === 'direct'
@@ -3842,6 +3879,19 @@ describe('audioPlayer', () => {
     expect(engine.loadedSources.map(source => source.url)).toEqual(['/second.en.mpd'])
   })
 
+  it('keeps the current track when single-track looping is enabled during ended', async () => {
+    const engine = new FakeAudioEngine()
+    const player = new AudioPlayer({}, engine)
+    player.setPlaylist([{ source: '/first' }, { source: '/second' }])
+    await player.play()
+    player.once('ended', () => player.setLoop(true))
+    engine.ended = true
+    engine.emit('ended', undefined)
+    expect(player.getPlaylistIndex()).toBe(0)
+    expect(engine.loadedSources).toHaveLength(1)
+    await player.dispose()
+  })
+
   it('continues with the next playlist track after playback ends', async () => {
     const engine = new FakeAudioEngine()
     const player = new AudioPlayer({}, engine)
@@ -4720,6 +4770,359 @@ describe('audioPlayer', () => {
       await player.dispose()
     },
   )
+
+  it('keeps a single load clock through initial and playback failures without recording source details', async () => {
+    let now = 100
+    vi.spyOn(performance, 'now').mockImplementation(() => now)
+    const engine = new FakeAudioEngine()
+    const player = new AudioPlayer({}, engine)
+    player.setPlaylist([{ source: '/private', fallbackSources: ['/first', '/second'] }])
+    expect(player.getPlaybackDiagnostics()).toBeUndefined()
+    vi.spyOn(engine, 'load').mockImplementationOnce(async () => {
+      now += 5
+      throw new GAudioError('NETWORK_ERROR', 'Failed /private', { url: '/private' })
+    })
+    await player.play()
+    expect(player.getPlaybackDiagnostics()?.firstPlayMs).toBeUndefined()
+    now += 10
+    engine.emit('playing', undefined)
+    engine.emit('waiting', undefined)
+    now += 12
+    engine.emit('error', new GAudioError('DECODE_FAILED', 'Failed /first'))
+    await vi.waitFor(() => expect(engine.playCalls).toBe(2))
+    engine.emit('playing', undefined)
+    const sample = player.getPlaybackDiagnostics()
+    expect(sample).toEqual({
+      readyMs: 5,
+      firstPlayMs: 15,
+      firstFrameMs: undefined,
+      stallCount: 1,
+      stallDurationMs: 12,
+      fallbackCount: 2,
+      fallbacks: [
+        { fromIndex: 0, toIndex: 1, atMs: 5, errorCode: 'NETWORK_ERROR' },
+        { fromIndex: 1, toIndex: 2, atMs: 27, errorCode: 'DECODE_FAILED' },
+      ],
+      lastErrorCode: 'DECODE_FAILED',
+    })
+    await player.load()
+    expect(player.getPlaybackDiagnostics()).toMatchObject({ readyMs: 0, fallbackCount: 0, firstPlayMs: undefined, lastErrorCode: undefined })
+    await player.dispose()
+  })
+
+  it('does not seek a backup that fails while reporting its seekable ranges', async () => {
+    const engine = new FakeAudioEngine()
+    const player = new AudioPlayer({}, engine)
+    player.setPlaylist([{ source: '/primary', fallbackSources: ['/backup'] }])
+    const errors = vi.fn()
+    player.on('error', errors)
+    await player.play()
+    engine.emit('timeupdate', { currentTime: 12, duration: 60 })
+    const failure = new GAudioError('DECODE_FAILED', 'Bad backup')
+    const seek = vi.spyOn(engine, 'seek').mockReturnValueOnce(new Promise<void>(() => {}))
+    vi.spyOn(engine, 'getSeekableRanges').mockImplementationOnce(() => {
+      engine.emit('error', failure)
+      return [{ start: 0, end: 60 }]
+    })
+    engine.emit('error', new GAudioError('NETWORK_ERROR', 'Offline'))
+    await vi.waitFor(() => expect(errors).toHaveBeenCalledExactlyOnceWith(failure))
+    expect(player.getState()).toBe('error')
+    expect(seek).not.toHaveBeenCalled()
+    expect(engine.playCalls).toBe(1)
+    await player.dispose()
+  })
+
+  it.each(['PLAYBACK_BLOCKED', 'LOAD_ABORTED'] as const)('does not consume a backup on %s', async (code) => {
+    const engine = new FakeAudioEngine()
+    const player = new AudioPlayer({}, engine)
+    player.setPlaylist([{ source: '/primary', fallbackSources: ['/backup'] }])
+    const failure = new GAudioError(code, 'Interrupted')
+    const load = vi.spyOn(engine, 'load').mockRejectedValueOnce(failure)
+    await expect(player.load()).rejects.toBe(failure)
+    expect(load).toHaveBeenCalledOnce()
+    expect(player.getSource()?.url).toBe('/primary')
+    await player.dispose()
+  })
+
+  it('retains openable sources in playlist snapshots and selected language fallback attempts', async () => {
+    const engine = new FakeAudioEngine()
+    const player = new AudioPlayer({}, engine)
+    const backup: AudioSource = {
+      kind: 'blob',
+      open: async () => ({ url: 'blob:local' }),
+      close: async () => {},
+    }
+    player.setPlaylist([{
+      source: backup,
+      audioTracks: [{ id: 'en', source: '/en', fallbackSources: [backup] }],
+    }])
+    expect(player.getPlaylist()[0].source).toBe(backup)
+    expect(player.getAudioTracks()[0].fallbackSources?.[0]).toBe(backup)
+    expect(player.getSelectedAudioTrack()?.fallbackSources?.[0]).toBe(backup)
+    vi.spyOn(engine, 'load').mockRejectedValueOnce(new GAudioError('NETWORK_ERROR', 'Offline'))
+    await player.load()
+    expect(player.getSource()).toBe(backup)
+    await player.dispose()
+  })
+
+  it('recovers at the last seekable position and only reports the final exhausted source', async () => {
+    const engine = new FakeAudioEngine()
+    const player = new AudioPlayer({}, engine)
+    player.setPlaylist([{ source: '/a', fallbackSources: ['/b', '/c'] }])
+    const errors = vi.fn()
+    player.on('error', errors)
+    await player.play()
+    engine.emit('playing', undefined)
+    engine.emit('timeupdate', { currentTime: 12, duration: 120 })
+    engine.currentTime = 0
+    const load = vi.spyOn(engine, 'load').mockRejectedValueOnce(new GAudioError('NETWORK_ERROR', 'Backup offline'))
+    engine.emit('error', new GAudioError('NETWORK_ERROR', 'Offline'))
+    expect(player.getState()).toBe('loading')
+    await vi.waitFor(() => expect(engine.playCalls).toBe(2))
+    expect(load.mock.calls.map(([source]) => source.url)).toEqual(['/b', '/c'])
+    expect(player.getCurrentTime()).toBe(12)
+    expect(player.getPlaylistIndex()).toBe(0)
+    expect(errors).not.toHaveBeenCalled()
+    const failure = new GAudioError('DECODE_FAILED', 'Last source failed')
+    engine.emit('error', failure)
+    expect(errors).toHaveBeenCalledExactlyOnceWith(failure)
+    expect(player.getState()).toBe('error')
+    await player.play()
+    expect(player.getSource()?.url).toBe('/a')
+    await player.dispose()
+  })
+
+  it.each(['pause', 'stop', 'seek', 'setSource'] as const)('honors %s during audio recovery', async (command) => {
+    const engine = new FakeAudioEngine()
+    const player = new AudioPlayer({}, engine)
+    player.setPlaylist([{ source: '/a', fallbackSources: ['/b'] }])
+    const errors = vi.fn()
+    player.on('error', errors)
+    await player.play()
+    engine.emit('timeupdate', { currentTime: 12, duration: 120 })
+    const backup = createEngineOperationGate()
+    vi.spyOn(engine, 'load').mockReturnValueOnce(backup.completion)
+    engine.emit('error', new GAudioError('NETWORK_ERROR', 'Offline'))
+    await Promise.resolve()
+    expect(player.getSource()?.url).toBe('/b')
+    if (command === 'setSource')
+      player.setSource('/new')
+    else if (command === 'seek')
+      await player.seek(35)
+    else
+      player[command]()
+    backup.resolve()
+    if (command === 'setSource') {
+      await player.load()
+      expect(player.getSource()?.url).toBe('/new')
+    }
+    else {
+      await vi.waitFor(() => expect(player.getState()).toBe('ready'))
+    }
+    expect(engine.playCalls).toBe(command === 'seek' ? 2 : 1)
+    expect(engine.currentTime).toBe(command === 'pause' ? 12 : command === 'seek' ? 35 : 0)
+    expect(errors).not.toHaveBeenCalled()
+    await player.dispose()
+  })
+
+  it('keeps pending autoplay attached to the backup even when the original play never settles', async () => {
+    const engine = new FakeAudioEngine()
+    const player = new AudioPlayer({ autoplay: true }, engine)
+    player.setPlaylist([{ source: '/a', fallbackSources: ['/b'] }])
+    const errors = vi.fn()
+    player.on('error', errors)
+    vi.spyOn(engine, 'play').mockImplementationOnce(() => {
+      engine.emit('error', new GAudioError('NETWORK_ERROR', 'Offline'))
+      return createEngineOperationGate().completion
+    })
+    await player.load()
+    expect(player.getSource()?.url).toBe('/b')
+    expect(engine.isPlaying).toBe(true)
+    expect(errors).not.toHaveBeenCalled()
+    await player.dispose()
+  })
+
+  it('rejects a pending play with the final backup error even if the first engine rejects late', async () => {
+    const engine = new FakeAudioEngine()
+    const player = new AudioPlayer({}, engine)
+    player.setPlaylist([{ source: '/a', fallbackSources: ['/b'] }])
+    const errors = vi.fn()
+    player.on('error', errors)
+    await player.load()
+    const original = createEngineOperationGate()
+    vi.spyOn(engine, 'play').mockReturnValueOnce(original.completion)
+    const failure = new GAudioError('DECODE_FAILED', 'Invalid backup')
+    vi.spyOn(engine, 'load').mockRejectedValueOnce(failure)
+    const playback = player.play()
+    engine.emit('error', new GAudioError('NETWORK_ERROR', 'Offline'))
+    original.reject(new Error('stale'))
+    await expect(playback).rejects.toBe(failure)
+    expect(errors).toHaveBeenCalledExactlyOnceWith(failure)
+    await player.dispose()
+  })
+
+  it('recovers only within the selected language and skips unavailable VOD positions', async () => {
+    const engine = new FakeAudioEngine()
+    const player = new AudioPlayer({}, engine)
+    player.setPlaylist([{
+      source: '/main',
+      fallbackSources: ['/main-backup'],
+      audioTracks: [{ id: 'en', source: '/en', fallbackSources: ['/en-backup'] }],
+      defaultAudioTrackId: 'en',
+    }])
+    await player.play()
+    engine.emit('seeked', { currentTime: 12, duration: 120 })
+    engine.seekableRanges.length = 0
+    engine.emit('error', new GAudioError('NETWORK_ERROR', 'Offline'))
+    await vi.waitFor(() => expect(engine.playCalls).toBe(2))
+    expect(engine.loadedSources.map(source => source.url)).toEqual(['/en', '/en-backup'])
+    expect(engine.currentTime).toBe(0)
+    await player.dispose()
+  })
+
+  it('settles candidate operations with the last load rejection when there is no backup', async () => {
+    const engine = new FakeAudioEngine()
+    const player = new AudioPlayer({ source: '/a' }, engine)
+    const failure = new GAudioError('DECODE_FAILED', 'Invalid source')
+    const loading = createEngineOperationGate()
+    vi.spyOn(engine, 'load').mockReturnValueOnce(loading.completion)
+    const held = createEngineOperationGate()
+    vi.spyOn(engine, 'seek').mockReturnValueOnce(held.completion)
+    vi.spyOn(engine, 'setAdaptiveQuality').mockReturnValueOnce(held.completion)
+    const load = player.load()
+    await Promise.resolve()
+    const seek = player.seek(12).catch((error: unknown) => error)
+    const quality = player.setAdaptiveQuality('high').catch((error: unknown) => error)
+    loading.reject(failure)
+    await expect(load).rejects.toBe(failure)
+    held.resolve()
+    expect(await seek).toBe(failure)
+    expect(await quality).toBe(failure)
+    await player.dispose()
+  })
+
+  it('cancels operations on the failed audio engine and restores again if the first backup fails during seek', async () => {
+    const engine = new FakeAudioEngine()
+    const player = new AudioPlayer({}, engine)
+    player.setPlaylist([{ source: '/a', fallbackSources: ['/b', '/c'] }])
+    const errors = vi.fn()
+    player.on('error', errors)
+    await player.play()
+    engine.emit('timeupdate', { currentTime: 12, duration: 120 })
+    const oldQuality = createEngineOperationGate()
+    vi.spyOn(engine, 'setAdaptiveQuality').mockReturnValueOnce(oldQuality.completion)
+    const quality = player.setAdaptiveQuality('high').catch((error: unknown) => error)
+    vi.spyOn(engine, 'seek').mockImplementationOnce(() => {
+      engine.emit('error', new GAudioError('DECODE_FAILED', 'Bad backup'))
+      return createEngineOperationGate().completion
+    })
+    engine.emit('error', new GAudioError('NETWORK_ERROR', 'Offline'))
+    await vi.waitFor(() => expect(engine.playCalls).toBe(2))
+    oldQuality.resolve()
+    expect(await quality).toMatchObject({ code: 'LOAD_ABORTED' })
+    expect(player.getSource()?.url).toBe('/c')
+    expect(engine.currentTime).toBe(12)
+    expect(errors).not.toHaveBeenCalled()
+    await player.dispose()
+  })
+
+  it.each(['pause', 'stop'] as const)('settles an implicit play on %s before the backup responds', async (command) => {
+    const engine = new FakeAudioEngine()
+    const player = new AudioPlayer({}, engine)
+    player.setPlaylist([{ source: '/a', fallbackSources: ['/b'] }])
+    const backup = createEngineOperationGate()
+    const started = createEngineOperationGate()
+    vi.spyOn(engine, 'play').mockImplementationOnce(() => {
+      vi.spyOn(engine, 'load').mockReturnValueOnce(backup.completion)
+      engine.emit('error', new GAudioError('NETWORK_ERROR', 'Offline'))
+      started.resolve()
+      return createEngineOperationGate().completion
+    })
+    const playing = player.play()
+    await started.completion
+    player[command]()
+    await expect(playing).resolves.toBeUndefined()
+    backup.resolve()
+    await vi.waitFor(() => expect(player.getState()).toBe('ready'))
+    expect(engine.playCalls).toBe(0)
+    await player.dispose()
+  })
+
+  it('does not resume after a confirmed native pause', async () => {
+    const engine = new FakeAudioEngine()
+    const player = new AudioPlayer({}, engine)
+    player.setPlaylist([{ source: '/a', fallbackSources: ['/b'] }])
+    await player.play()
+    engine.emit('playing', undefined)
+    engine.isPlaying = false
+    engine.emit('pause', undefined)
+    engine.emit('error', new GAudioError('NETWORK_ERROR', 'Offline'))
+    await vi.waitFor(() => expect(player.getState()).toBe('ready'))
+    expect(engine.playCalls).toBe(1)
+    await player.dispose()
+  })
+
+  it('preserves the final recovery failure when the error listener retries immediately', async () => {
+    const engine = new FakeAudioEngine()
+    const player = new AudioPlayer({}, engine)
+    player.setPlaylist([{ source: '/a', fallbackSources: ['/b'] }])
+    await player.load()
+    const failure = new GAudioError('DECODE_FAILED', 'Bad backup')
+    vi.spyOn(engine, 'play').mockReturnValueOnce(createEngineOperationGate().completion)
+    vi.spyOn(engine, 'load').mockRejectedValueOnce(failure)
+    let retry: Promise<void> | undefined
+    player.once('error', () => {
+      retry = player.play()
+    })
+    const playback = player.play()
+    engine.emit('error', new GAudioError('NETWORK_ERROR', 'Offline'))
+    await expect(playback).rejects.toBe(failure)
+    await retry
+    expect(player.getSource()?.url).toBe('/a')
+    expect(engine.isPlaying).toBe(true)
+    await player.dispose()
+  })
+
+  it('cancels pending seek and quality work when a rejected primary gives way to a backup', async () => {
+    const engine = new FakeAudioEngine()
+    const player = new AudioPlayer({}, engine)
+    player.setPlaylist([{ source: '/primary', fallbackSources: ['/backup'] }])
+    const primary = createEngineOperationGate()
+    const oldSeek = createEngineOperationGate()
+    const oldQuality = createEngineOperationGate()
+    vi.spyOn(engine, 'load').mockReturnValueOnce(primary.completion)
+    vi.spyOn(engine, 'seek').mockReturnValueOnce(oldSeek.completion)
+    vi.spyOn(engine, 'setAdaptiveQuality').mockReturnValueOnce(oldQuality.completion)
+    const loading = player.load()
+    await Promise.resolve()
+    const seek = player.seek(12).catch((error: unknown) => error)
+    const quality = player.setAdaptiveQuality('high').catch((error: unknown) => error)
+    primary.reject(new GAudioError('NETWORK_ERROR', 'Primary unavailable'))
+    await loading
+    expect(player.getSource()?.url).toBe('/backup')
+    oldSeek.resolve()
+    oldQuality.resolve()
+    for (const request of [seek, quality]) {
+      expect(await request).toMatchObject({ name: 'GAudioError', code: 'LOAD_ABORTED' })
+    }
+    await player.seek(5)
+    await player.setAdaptiveQuality('auto')
+    expect(player.getCurrentTime()).toBe(5)
+    await player.dispose()
+  })
+
+  it('keeps a fatal loading event raised before the first engine load starts', async () => {
+    const engine = new FakeAudioEngine()
+    const player = new AudioPlayer({}, engine)
+    player.setPlaylist([{ source: '/primary', fallbackSources: ['/backup'] }])
+    const errors = vi.fn()
+    player.on('error', errors)
+    player.once('statechange', () => engine.emit('error', new GAudioError('NETWORK_ERROR', 'Primary unavailable')))
+    await player.load()
+    expect(engine.loadedSources.map(source => source.url)).toEqual(['/backup'])
+    expect(errors).not.toHaveBeenCalled()
+    await player.dispose()
+  })
 
   it('publishes no fatal error when a playlist fallback succeeds after an emitted load error', async () => {
     class EmittingFallbackAudioEngine extends FakeAudioEngine {

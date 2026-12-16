@@ -3,20 +3,19 @@
 import type Hls from 'hls.js'
 import type {
   ErrorData,
-  ErrorDetails,
   FragLoadedData,
   FragLoadingData,
   HlsConfig,
   LevelSwitchedData,
   ManifestParsedData,
 } from 'hls.js'
-import type { GAudioErrorCode } from '../../errors/errors'
 import type {
   AdaptivePlaybackInfo,
   AdaptiveQualitySelection,
   AdaptiveStreamError,
   AdaptiveVariant,
 } from '../adaptive-audio-types'
+import { adaptiveErrorCode, hlsErrorCategory, HlsVariantIds } from '@guoxk/media-core'
 import { MediaElementAudioEngine } from '../../engine/media-element-audio-engine'
 import { GAudioError } from '../../errors/errors'
 
@@ -45,21 +44,6 @@ export interface HlsReloadOptions {
   resumePlayback?: boolean
 }
 
-function isHlsManifestFailure(details: string): boolean {
-  // AI modified: media-playlist failures are manifest failures even when hls.js names them as levels or tracks.
-  return details.startsWith('manifest')
-    || details === 'levelEmptyError'
-    || details.startsWith('levelLoad')
-    || details === 'levelParsingError'
-    || details.startsWith('audioTrackLoad')
-    || details.startsWith('subtitleTrackLoad')
-}
-
-function isHlsSegmentFailure(details: string): boolean {
-  // AI modified: encryption-key requests belong to the segment lifecycle alongside fragment requests.
-  return details.startsWith('frag') || details.startsWith('keyLoad')
-}
-
 export class HlsAudioEngine extends MediaElementAudioEngine {
   private readonly implementation: HlsPlaybackImplementation
   private readonly hlsRuntime?: HlsEngineRuntime
@@ -72,11 +56,7 @@ export class HlsAudioEngine extends MediaElementAudioEngine {
   private reloadUrl?: string
   private previousVariantId?: string
   private adaptiveVariants: AdaptiveVariant[] = []
-  private variantIdsByLevelIndex: string[] = []
-  private readonly levelIndexesByVariantId = new Map<string, number>()
-  private variantIdsByLevel = new WeakMap<ManifestParsedData['levels'][number], string>()
-  private readonly variantIdsByStableId = new Map<string, string>()
-  private readonly reservedVariantIds = new Set<string>()
+  private variantIds = new HlsVariantIds('level')
   private adaptiveQualitySelection: AdaptiveQualitySelection = 'auto'
   private pendingManualLevelIndex?: number
   private manualSelectionIntentId = 0
@@ -192,11 +172,7 @@ export class HlsAudioEngine extends MediaElementAudioEngine {
       // AI modified: a reloaded hls.js instance starts a fresh manifest and variant lifecycle.
       this.previousVariantId = undefined
       this.adaptiveVariants = []
-      this.variantIdsByLevelIndex = []
-      this.levelIndexesByVariantId.clear()
-      this.variantIdsByLevel = new WeakMap()
-      this.variantIdsByStableId.clear()
-      this.reservedVariantIds.clear()
+      this.variantIds = new HlsVariantIds('level')
       this.adaptiveQualitySelection = 'auto'
       this.pendingManualLevelIndex = undefined
       this.destroyHlsInstance()
@@ -378,7 +354,7 @@ export class HlsAudioEngine extends MediaElementAudioEngine {
       return
     }
 
-    const levelIndex = this.levelIndexesByVariantId.get(variantId)
+    const levelIndex = this.variantIds.indexOf(variantId)
     if (levelIndex === undefined) {
       throw new GAudioError('ADAPTIVE_STREAM_ERROR', `HLS variant ${variantId} is unavailable`)
     }
@@ -415,11 +391,7 @@ export class HlsAudioEngine extends MediaElementAudioEngine {
     this.activeUrl = url
     this.previousVariantId = undefined
     this.adaptiveVariants = []
-    this.variantIdsByLevelIndex = []
-    this.levelIndexesByVariantId.clear()
-    this.variantIdsByLevel = new WeakMap()
-    this.variantIdsByStableId.clear()
-    this.reservedVariantIds.clear()
+    this.variantIds = new HlsVariantIds('level')
     this.adaptiveQualitySelection = 'auto'
     this.pendingManualLevelIndex = undefined
     this.pendingReloadResumePlayback = undefined
@@ -449,11 +421,7 @@ export class HlsAudioEngine extends MediaElementAudioEngine {
     this.reloadUrl = undefined
     this.previousVariantId = undefined
     this.adaptiveVariants = []
-    this.variantIdsByLevelIndex = []
-    this.levelIndexesByVariantId.clear()
-    this.variantIdsByLevel = new WeakMap()
-    this.variantIdsByStableId.clear()
-    this.reservedVariantIds.clear()
+    this.variantIds = new HlsVariantIds('level')
     this.adaptiveQualitySelection = 'auto'
     this.pendingManualLevelIndex = undefined
     this.pendingReloadResumePlayback = undefined
@@ -599,7 +567,7 @@ export class HlsAudioEngine extends MediaElementAudioEngine {
   private readonly handleLevelSwitched = (_event: HlsEvents['LEVEL_SWITCHED'], payload: LevelSwitchedData): void => {
     const hls = this.hls
     const reloadGeneration = this.reloadGeneration
-    const variantId = this.variantIdsByLevelIndex[payload.level]
+    const variantId = this.variantIds.idAt(payload.level)
     if (variantId === undefined) {
       return
     }
@@ -631,7 +599,7 @@ export class HlsAudioEngine extends MediaElementAudioEngine {
       protocol: 'hls',
       implementation: 'hls.js',
       url: payload.frag.url,
-      variantId: this.variantIdsByLevelIndex[payload.frag.level],
+      variantId: this.variantIds.idAt(payload.frag.level),
       duration: payload.frag.duration,
     })
   }
@@ -641,7 +609,7 @@ export class HlsAudioEngine extends MediaElementAudioEngine {
       protocol: 'hls',
       implementation: 'hls.js',
       url: payload.frag.url,
-      variantId: this.variantIdsByLevelIndex[payload.frag.level],
+      variantId: this.variantIds.idAt(payload.frag.level),
       duration: payload.frag.duration,
     })
   }
@@ -652,10 +620,11 @@ export class HlsAudioEngine extends MediaElementAudioEngine {
     const reloadGeneration = this.reloadGeneration
     const isFatal = payload.fatal
     const details = payload.details
+    const category = hlsErrorCategory(details, payload.type, this.hlsRuntime?.errorTypes)
     const streamError: AdaptiveStreamError = {
       protocol: 'hls',
       implementation: 'hls.js',
-      category: this.errorCategory(payload),
+      category,
       isFatal,
       code: details,
       cause: payload,
@@ -668,7 +637,7 @@ export class HlsAudioEngine extends MediaElementAudioEngine {
       && reloadGeneration === this.reloadGeneration
     ) {
       // AI modified: an old fatal event cannot reject or label a reload started by its listener.
-      const errorCode = this.fatalErrorCode(details)
+      const errorCode = adaptiveErrorCode(category)
       const error = new GAudioError(errorCode, `HLS playback failed: ${details}`, payload)
       this.events.emit('error', error)
       if (hls !== this.hls || reloadGeneration !== this.reloadGeneration) {
@@ -682,70 +651,21 @@ export class HlsAudioEngine extends MediaElementAudioEngine {
     }
   }
 
-  private errorCategory(payload: ErrorData): AdaptiveStreamError['category'] {
-    if (isHlsManifestFailure(payload.details)) {
-      return 'manifest'
-    }
-    if (isHlsSegmentFailure(payload.details)) {
-      return 'segment'
-    }
-    if (this.hlsRuntime && payload.type === this.hlsRuntime.errorTypes.NETWORK_ERROR) {
-      return 'network'
-    }
-    if (this.hlsRuntime && payload.type === this.hlsRuntime.errorTypes.MEDIA_ERROR) {
-      return 'media'
-    }
-    return 'other'
-  }
-
-  private fatalErrorCode(details: ErrorDetails): GAudioErrorCode {
-    if (isHlsManifestFailure(details)) {
-      return 'MANIFEST_ERROR'
-    }
-    if (isHlsSegmentFailure(details)) {
-      return 'SEGMENT_ERROR'
-    }
-    return 'ADAPTIVE_STREAM_ERROR'
-  }
-
   private refreshAdaptiveVariants(levels: ManifestParsedData['levels']): void {
     const pendingVariantId = this.pendingManualLevelIndex === undefined
       ? undefined
-      : this.variantIdsByLevelIndex[this.pendingManualLevelIndex]
-    this.levelIndexesByVariantId.clear()
-    this.variantIdsByLevelIndex = levels.map((level, levelIndex) => {
-      // AI modified: content steering replaces Level objects while retaining STABLE-VARIANT-ID.
-      const stableVariantId = level.attrs?.['STABLE-VARIANT-ID']
-      let variantId = this.variantIdsByLevel.get(level)
-        ?? (stableVariantId === undefined ? undefined : this.variantIdsByStableId.get(stableVariantId))
-      if (variantId === undefined) {
-        // AI modified: removed or reordered levels keep their public identities for this source lifecycle.
-        const vendorVariantId = String(level.id)
-        variantId = this.reservedVariantIds.has(vendorVariantId) ? String(levelIndex) : vendorVariantId
-        let collisionIndex = 0
-        while (this.reservedVariantIds.has(variantId) || variantId === 'auto') {
-          variantId = `${vendorVariantId}:${collisionIndex}`
-          collisionIndex += 1
-        }
-        this.reservedVariantIds.add(variantId)
-      }
-      this.variantIdsByLevel.set(level, variantId)
-      if (stableVariantId !== undefined) {
-        this.variantIdsByStableId.set(stableVariantId, variantId)
-      }
-      this.levelIndexesByVariantId.set(variantId, levelIndex)
-      return variantId
-    })
+      : this.variantIds.idAt(this.pendingManualLevelIndex)
+    const ids = this.variantIds.refresh(levels)
     this.adaptiveVariants = levels.map((level, levelIndex) => ({
-      id: this.variantIdsByLevelIndex[levelIndex],
+      id: ids[levelIndex],
       bitrate: level.bitrate,
       codecs: level.audioCodec ?? level.codecSet,
     }))
     this.pendingManualLevelIndex = pendingVariantId === undefined
       ? undefined
-      : this.levelIndexesByVariantId.get(pendingVariantId)
+      : this.variantIds.indexOf(pendingVariantId)
     if (this.adaptiveQualitySelection !== 'auto' && this.hls) {
-      const selectedLevelIndex = this.levelIndexesByVariantId.get(this.adaptiveQualitySelection)
+      const selectedLevelIndex = this.variantIds.indexOf(this.adaptiveQualitySelection)
       if (selectedLevelIndex === undefined) {
         // AI modified: a removed manual level must release ABR instead of retaining an invalid selection.
         this.adaptiveQualitySelection = 'auto'

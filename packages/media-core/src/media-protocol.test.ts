@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createProtocolResolver } from './index'
+import { chooseHlsPlayback, createProtocolResolver } from './index'
 
 describe('media protocol selection', () => {
   const protocols = createProtocolResolver({
@@ -33,5 +33,30 @@ describe('media protocol selection', () => {
     expect(protocols.resolve({ url: '/stream.m3u' })).toBe('media')
     expect(protocols.resolve({ url: '/stream.mpd' })).toBe('dash')
     expect(() => protocols.resolve({ url: 'https://[' })).toThrow(TypeError)
+  })
+})
+
+describe('lazy HLS capability checks', () => {
+  it.each([
+    ['native-first', false, true, 'hls.js', ['native', 'hls.js']],
+    ['hls-first', true, false, 'native', ['hls.js', 'native']],
+    ['native-only', false, true, undefined, ['native']],
+    ['hls-only', true, false, undefined, ['hls.js']],
+    ['native-first', true, true, 'native', ['native']],
+    ['hls-first', true, true, 'hls.js', ['hls.js']],
+  ] as const)('checks %s in order with native=%s and runtime=%s', (strategy, native, runtime, selected, order) => {
+    const probes: string[] = []
+    const playback = chooseHlsPlayback(strategy, {
+      hasNativeHlsSupport: () => {
+        probes.push('native')
+        return native
+      },
+      hasHlsRuntimeSupport: () => {
+        probes.push('hls.js')
+        return runtime
+      },
+    })
+    expect(playback).toBe(selected)
+    expect(probes).toEqual(order)
   })
 })

@@ -4,6 +4,12 @@
 
 ## 安装
 
+```bash
+pnpm add @guoxk/gvideo@next
+```
+
+## 本地构建
+
 在本仓库中安装依赖并构建核心包。其他工作区包可以用 `workspace:*` 引用 `@guoxk/gvideo`。
 
 ```bash
@@ -65,6 +71,12 @@ await stream.play()
 
 HLS 子入口需要应用安装 `hls.js@^1.6.16`。DASH 使用 `@guoxk/gvideo/dash` 的 `createDashAdapter()`，需要安装 `dashjs@^5.2.0`。原生 HLS 默认由浏览器选轨；hls.js 与 dash.js 路径提供手动清晰度、分片事件和自动选轨。普通文件播放仅需核心包。
 
+### 清晰度选择
+
+从 `getAdaptiveVariants()` 或 `manifestloaded` 读取档位 ID，调用 `await player.setAdaptiveQuality(id)`。同一次加载中，HLS 按运行时档位对象或唯一的 `STABLE-VARIANT-ID` 识别重排后的档位，DASH 按原始表示 ID 识别。若清单里的 ID 与保留字 `auto` 重名，播放器会分配独立 ID。不要把数组下标当作 ID。
+
+档位消失或无法可靠识别时，播放器恢复自动选择。`getAdaptiveQualitySelection()` 表示选择策略，`variantchange` 表示实际生效的档位。重新加载或换源后，请使用新清单中的 ID。
+
 ### 播放控制
 
 `play()`、`pause()`、`stop()`、`setPlaybackRate()` 和 `setMuted()` 控制播放。`stop()` 回到起点；`unload()` 释放当前加载的资源；`dispose()` 结束实例生命周期。默认启用静音和行内播放，关闭自动播放和循环。
@@ -78,6 +90,31 @@ unsubscribe()
 ```
 
 异步操作失败时处理返回的 Promise。`GVideoError.code` 区分加载取消（`LOAD_ABORTED`）、定位取消（`SEEK_ABORTED`）、解码失败（`DECODE_FAILED`）、播放被浏览器拦截（`PLAYBACK_BLOCKED`）或无法绘制（`RENDER_ERROR`）等情况。
+
+### 切换资源与取消操作
+
+- `setSource()`、切换播放列表条目或重新加载会结束旧资源的请求。未完成的加载、定位和清晰度选择以 `LOAD_ABORTED` 拒绝。已进入引擎的播放请求在切源、暂停或停止时静默结束，仍在等待加载的 `play()` 会收到加载错误。
+- `seek()` 和 `fastSeek()` 共享一次定位。再次定位会让上一次以 `SEEK_ABORTED` 结束。新的清晰度选择会让旧选择以 `LOAD_ABORTED` 结束，定位和清晰度选择可以同时进行。
+- `setPlaylist()` 和 `getPlaylist()` 隔离 URL 描述、备用源和封面数据。自定义 `VideoSource` 保留原实例，供引擎打开和释放。
+
+加载失败或播放中发生致命错误时，播放器会依次尝试剩余的备用源。备用点播源可定位到上次进度时会恢复进度。暂停会取消自动续播，停止或切源会取消恢复。所有候选源都失败后，播放器只报告最后一个 `GVideoError`。
+
+`load()` 使用调用时的自动播放配置。自动播放期间切源会让旧的加载或切集请求以 `LOAD_ABORTED` 结束。自动切集时若旧资源释放失败，会通过 `error` 报告一次。若自定义引擎解绑或释放失败，`dispose()` 会继续清理其他资源并抛出首个错误，再次调用只重试失败项。
+
+### Source changes and cancellation
+
+- Changing the source or playlist entry, or reloading, rejects pending loads, seeks and quality changes with `LOAD_ABORTED`. A `play()` waiting for its initial load inherits that load error. Once playback has reached the engine, pause, stop or source replacement settles the play request silently, including during fallback recovery.
+- A new `seek()` or `fastSeek()` cancels the preceding seek with `SEEK_ABORTED`. A new quality selection cancels the preceding selection with `LOAD_ABORTED`. Seeks and quality changes can run concurrently.
+- Read variant IDs from the active manifest. HLS uses the level object or a unique stable ID. DASH uses the representation ID. A missing or ambiguous selection returns to `auto`.
+- Playlist snapshots copy URL descriptors, fallbacks and artwork while retaining custom source instances. Loading and fatal playback failures advance to the next source. Recovery restores the last seekable VOD position, respects pause and reports only the final failure.
+- `load()` captures autoplay when invoked. Changing the source during autoplay rejects the previous load or navigation with `LOAD_ABORTED`. Automatic navigation reports a failed unload once.
+- If cleanup fails, `dispose()` attempts the remaining steps before throwing the first error. Calling it again retries failed steps.
+
+## 播放诊断
+
+`player.getPlaybackDiagnostics()` 返回本次加载的只读诊断，加载前或换源后返回 `undefined`。`readyMs`、`firstPlayMs` 和 `firstFrameMs` 分别计到首次就绪、首次 `playing` 和首次 `loadeddata`，均从加载开始按毫秒计算。首次播放耗时包含用户点击播放前的等待。首帧数据可用时，浏览器可能尚未显示该帧。
+
+`stallCount`、`stallDurationMs` 统计播放后的卡顿次数和累计毫秒数，包含进行中的卡顿，排除启动和定位等待。自动切备用源时保留统计，重新加载时重置。`fallbackCount` 记录切换总数，`fallbacks` 保留最近 16 次的来源序号、切换时间和错误码。`lastErrorCode` 在恢复后仍可读取。诊断只在本地读取，不保存 URL 和原始错误。
 
 ## Canvas 与音视频组合
 

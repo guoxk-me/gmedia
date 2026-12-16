@@ -1,5 +1,18 @@
 type MediaProtocol = 'media' | 'hls' | 'dash'
 
+// AI modified: native checks can allocate a media element. Only probe the fallback if it can win.
+export function chooseHlsPlayback(
+  strategy: 'native-first' | 'hls-first' | 'native-only' | 'hls-only',
+  support: { hasNativeHlsSupport: () => boolean, hasHlsRuntimeSupport: () => boolean },
+): 'native' | 'hls.js' | undefined {
+  if ((strategy === 'native-first' || strategy === 'native-only') && support.hasNativeHlsSupport())
+    return 'native'
+  if (strategy !== 'native-only' && support.hasHlsRuntimeSupport())
+    return 'hls.js'
+  if (strategy === 'hls-first' && support.hasNativeHlsSupport())
+    return 'native'
+}
+
 interface MediaSourceHints {
   readonly protocol?: MediaProtocol
   readonly mimeType?: string

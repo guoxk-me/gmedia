@@ -6,7 +6,8 @@ import { captureVideoFrame, type FrameCaptureOptions } from '../rendering/frame-
 import { observeVideoFrames, type FrameObserverOptions, type VideoFrameObservation } from '../rendering/frame-observer'
 import type { VideoSource, VideoSourceInput } from '../source/video-source'
 import type { VideoPlayerEvents } from './video-player-events'
-import type { PlaybackState, VideoPlayerOptions, VideoPlaylistTrack } from './video-player-options'
+import type { PlaybackDiagnostics, PlaybackState, VideoPlayerOptions, VideoPlaylistTrack } from './video-player-options'
+import { canTryFallback, createEngineOperationGate, type EngineOperationGate, observeEngineOperation, PlaybackMetrics, PlaybackObservers, releaseResources, restorePlaybackPosition } from '@guoxk/media-core'
 import { BrowserMediaSession } from './browser-media-session'
 import { MediaElementVideoEngine } from '../engine/media-element-video-engine'
 import { videoEngineEventNames } from '../engine/video-engine'
@@ -24,32 +25,65 @@ const playbackStates: Partial<Record<keyof VideoEngineEvents, PlaybackState>> = 
   error: 'error',
 }
 
-interface PlaybackAttempt {
+type OperationKind = 'load' | 'seek' | 'quality'
+
+interface SourceOperation {
+  gate: EngineOperationGate
+  terminalError?: GVideoError
+}
+
+interface EnginePlayback {
+  interruption?: 'pause' | 'stop'
+}
+
+interface MetadataLoad {
   completion: Promise<void>
-  recovery?: Promise<void>
+  terminalError?: GVideoError
+}
+
+// AI modified: URL descriptions and artwork belong to the queue, but openable resources retain their identity.
+function snapshotPlaylist(tracks: readonly VideoPlaylistTrack[]): VideoPlaylistTrack[] {
+  const retainSource = (source: VideoSourceInput) => typeof source === 'string' || 'open' in source ? source : { ...source }
+  return tracks.map(track => ({
+    ...track,
+    source: retainSource(track.source),
+    fallbackSources: track.fallbackSources?.map(retainSource),
+    metadata: track.metadata && {
+      ...track.metadata,
+      artwork: track.metadata.artwork?.map(image => ({ ...image })),
+    },
+  }))
 }
 
 /** Loads, plays and observes one video source at a time. */
 export class VideoPlayer {
   private readonly engine: VideoEngine
   private readonly events = new EventEmitter<VideoPlayerEvents>()
-  private readonly removeEngineListeners: Array<() => void> = []
+  private readonly engineCleanup: Array<() => void> = []
   private source?: VideoSource
   private sourceCandidates: VideoSource[] = []
   private candidateIndex = 0
   private playlist: readonly VideoPlaylistTrack[] = []
   private playlistIndex = -1
+  private diagnostics?: PlaybackMetrics
   private lastPosition = 0
+  private positionIntent = 0
   private poster?: string
   private posterElement?: HTMLVideoElement
   private frameSession?: AbortController
-  private readonly mediaSession?: BrowserMediaSession
+  private mediaSession?: BrowserMediaSession
   private state: PlaybackState = 'idle'
+  // AI modified: fallback changes the engine request but stays within the same public selection.
+  private selection: { terminalError?: GVideoError } = {}
   private loadRequestId = 0
+  private wantsPlayback = false
   private playbackIntent = 0
-  private engineErrorCount = 0
-  private metadataLoad?: Promise<void>
-  private playbackAttempt?: PlaybackAttempt
+  private readonly operations = new Map<OperationKind, SourceOperation>()
+  private metadataLoad?: MetadataLoad
+  // AI modified: releasing one owner detaches every unresolved play, including earlier fallback candidates.
+  private readonly playbackObservers = new PlaybackObservers()
+  private playbackAttempt?: EngineOperationGate
+  private enginePlayback?: EnginePlayback
   private hasLoadedSource = false
   private isDisposed = false
   private shouldAutoplay: boolean
@@ -81,8 +115,9 @@ export class VideoPlayer {
       for (const name of videoEngineEventNames) this.listenToEngine(name)
       if (options.mediaSession) this.mediaSession = new BrowserMediaSession(this, options.mediaSession === true ? {} : options.mediaSession)
     } catch (cause) {
-      for (const remove of this.removeEngineListeners) remove()
-      if (!engine) this.engine.dispose()
+      this.isDisposed = true
+      if (!engine) this.engineCleanup.push(() => this.engine.dispose())
+      try { releaseResources(this.engineCleanup) } catch { /* Preserve the initialization error. */ }
       throw cause
     }
   }
@@ -90,6 +125,11 @@ export class VideoPlayer {
   /** Current public lifecycle state. */
   getState(): PlaybackState {
     return this.state
+  }
+
+  /** Read immutable local timings for the current load, or undefined before loading or after source replacement. */
+  getPlaybackDiagnostics(): PlaybackDiagnostics | undefined {
+    return this.diagnostics?.snapshot()
   }
 
   /** Configured source, including when unloaded. */
@@ -112,14 +152,15 @@ export class VideoPlayer {
     if (!Number.isInteger(index) || index < 0 || (tracks.length ? index >= tracks.length : index !== 0)) {
       throw new RangeError('Playlist start index must reference an existing track')
     }
-    this.playlist = tracks.map(track => ({ ...track, fallbackSources: track.fallbackSources?.slice() }))
+    this.playlist = snapshotPlaylist(tracks)
     this.playlistIndex = tracks.length ? index : -1
     const track = this.playlist[index]
     this.selectSources(track?.source, track?.fallbackSources)
   }
 
+  /** Independent queue snapshot. Custom sources retain their open/close lifecycle. */
   getPlaylist(): readonly VideoPlaylistTrack[] {
-    return this.playlist
+    return snapshotPlaylist(this.playlist)
   }
 
   /** Index of the selected episode, or -1 for a direct source. */
@@ -142,56 +183,77 @@ export class VideoPlayer {
     const track = this.playlist[index]
     if (!track) return false
     this.playlistIndex = index
-    this.selectSources(track.source, track.fallbackSources)
-    const intent = this.playbackIntent
-    await this.beginMetadataLoad()
-    if (shouldPlay && intent === this.playbackIntent) await this.startPlayback()
+    // AI modified: idle listeners may replace the selection or cancel autoplay before load starts.
+    const { requestId, intent } = this.selectSources(track.source, track.fallbackSources)
+    this.checkLoadRequest(requestId)
+    await this.loadSelection(shouldPlay, intent)
     return true
   }
 
-  private selectSources(primary?: VideoSourceInput, fallbacks: readonly VideoSourceInput[] = []): void {
+  private selectSources(primary?: VideoSourceInput, fallbacks: readonly VideoSourceInput[] = []) {
     // AI modified: reloads always start at the primary URL, while getSource exposes the active candidate.
     this.sourceCandidates = primary === undefined ? [] : [primary, ...fallbacks].map(source =>
       typeof source === 'string' || !('open' in source) ? new HttpVideoSource(source) : source)
     this.candidateIndex = 0
     this.source = this.sourceCandidates[0]
     this.mediaSession?.setMetadata(this.playlist[this.playlistIndex]?.metadata)
-    this.unload()
+    return this.releaseSource()
   }
 
   /** Release current media resources and retain the selected source for a later load. */
   unload(): void {
+    this.releaseSource()
+  }
+
+  private releaseSource() {
+    this.diagnostics = undefined
     this.endFrameSession()
-    this.loadRequestId++
-    this.playbackIntent++
-    this.metadataLoad = undefined
-    this.playbackAttempt = undefined
+    const requestId = ++this.loadRequestId
+    const intent = ++this.playbackIntent
+    this.cancelSourceOperations()
     this.hasLoadedSource = false
     this.lastPosition = 0
-    this.engine.unload()
-    this.setState('idle')
+    try {
+      this.engine.unload()
+    } finally {
+      // AI modified: even a failed teardown commits the new selection, unless another command replaced it.
+      if (requestId === this.loadRequestId) this.setState('idle')
+    }
+    return { requestId, intent }
   }
 
   /** Reload the configured source, wait for metadata, then attempt enabled autoplay. */
   async load(): Promise<void> {
     this.requireLivePlayer()
-    const intent = ++this.playbackIntent
-    await this.beginMetadataLoad()
-    if (this.shouldAutoplay && intent === this.playbackIntent) await this.startPlayback()
+    await this.loadSelection(this.shouldAutoplay, ++this.playbackIntent)
+  }
+
+  private async loadSelection(shouldPlay: boolean, intent: number, isPlayRequest = false): Promise<void> {
+    // AI modified: a play requested from ready joins the pending load, including a fallback started before autoplay.
+    const loading = (isPlayRequest && this.metadataLoad) ? this.metadataLoad.completion : this.beginMetadataLoad()
+    const selection = this.selection
+    await loading
+    while (selection === this.selection && this.metadataLoad) await this.metadataLoad.completion
+    if (selection.terminalError) throw selection.terminalError
+    if (selection !== this.selection) throw new GVideoError('LOAD_ABORTED', 'The video selection was superseded')
+    if (shouldPlay && intent === this.playbackIntent) await this.startPlayback()
+    // A superseded load cannot inherit the silent cancellation of an already started play().
+    if (!isPlayRequest && selection !== this.selection) throw new GVideoError('LOAD_ABORTED', 'The video selection was superseded')
   }
 
   /** Play the current source, loading metadata first if necessary. */
   async play(): Promise<void> {
     this.requireLivePlayer()
-    const intent = this.playbackIntent
-    if (!this.hasLoadedSource) await (this.metadataLoad ?? this.beginMetadataLoad())
-    if (intent === this.playbackIntent) await this.startPlayback()
+    if (this.metadataLoad || !this.hasLoadedSource) await this.loadSelection(true, this.playbackIntent, true)
+    else await this.startPlayback()
   }
 
   /** Pause at the current position, including a pending autoplay request. */
   pause(): void {
     this.playbackIntent++
-    this.playbackAttempt = undefined
+    this.wantsPlayback = false
+    this.diagnostics?.recordState('paused')
+    this.finishPlayback('pause')
     this.engine.pause()
   }
 
@@ -201,9 +263,15 @@ export class VideoPlayer {
       this.unload()
       return
     }
-    this.playbackIntent++
-    this.playbackAttempt = undefined
+    const intent = ++this.playbackIntent
+    const requestId = this.loadRequestId
+    this.wantsPlayback = false
+    this.positionIntent++
+    this.finishPlayback('stop')
+    this.interruptOperation('seek', new GVideoError('SEEK_ABORTED', 'The video seek was stopped'))
     this.engine.stop()
+    // AI modified: synchronous stop callbacks can switch sources or report a fatal engine error.
+    if (requestId !== this.loadRequestId || intent !== this.playbackIntent || !this.hasLoadedSource) return
     // AI modified: a failure before the queued seeked event must recover at the stopped position.
     this.lastPosition = 0
     this.setState('ready')
@@ -212,13 +280,15 @@ export class VideoPlayer {
   /** Wait until an exact seek to a non-negative number of seconds completes. */
   async seek(seconds: number): Promise<void> {
     this.checkSeekPosition(seconds)
-    await this.engine.seek(seconds)
+    this.positionIntent++
+    await this.runOperation('seek', () => this.engine.seek(seconds))
   }
 
   /** Prefer the browser's faster approximate seek when available. */
   async fastSeek(seconds: number): Promise<void> {
     this.checkSeekPosition(seconds)
-    await this.engine.fastSeek(seconds)
+    this.positionIntent++
+    await this.runOperation('seek', () => this.engine.fastSeek(seconds))
   }
 
   /** Width, height, duration in seconds and HTML media readiness at the time of the call. */
@@ -523,7 +593,7 @@ export class VideoPlayer {
     return this.engine.getAdaptiveVariants?.() ?? []
   }
 
-  /** @returns `'auto'` for automatic ABR or the selected variant identifier. */
+  /** @returns `'auto'` for automatic ABR or the selected ID from the current source. */
   getAdaptiveQualitySelection(): AdaptiveQualitySelection {
     return this.engine.getAdaptiveQualitySelection?.() ?? 'auto'
   }
@@ -534,11 +604,13 @@ export class VideoPlayer {
    * @param variantId `'auto'` for automatic ABR or a variant identifier from {@link getAdaptiveVariants}.
    */
   async setAdaptiveQuality(variantId: AdaptiveQualitySelection): Promise<void> {
-    if (!this.engine.setAdaptiveQuality) {
+    this.requireLivePlayer()
+    const select = this.engine.setAdaptiveQuality
+    if (!select) {
       throw new GVideoError('PROTOCOL_UNSUPPORTED', 'Adaptive quality selection is unavailable for the active source')
     }
 
-    await this.engine.setAdaptiveQuality(variantId)
+    await this.runOperation('quality', () => select.call(this.engine, variantId))
   }
 
   /** Subscribe and return a function that removes the subscription. */
@@ -563,33 +635,44 @@ export class VideoPlayer {
 
   /** Permanently release this player's engine, source and listeners. */
   dispose(): void {
-    if (this.isDisposed) return
-    this.isDisposed = true
-    this.endFrameSession()
-    this.loadRequestId++
-    this.playbackIntent++
-    for (const remove of this.removeEngineListeners) remove()
-    this.removeEngineListeners.length = 0
-    this.events.clear()
-    this.mediaSession?.dispose()
-    this.engine.dispose()
-    this.source = undefined
-    this.sourceCandidates = []
-    this.playlist = []
-    this.playlistIndex = -1
-    this.posterElement = undefined
-    this.metadataLoad = undefined
-    this.playbackAttempt = undefined
-    this.hasLoadedSource = false
-    this.state = 'idle'
+    // AI modified: invalidate playback first, then retry only failed listener, engine or system cleanup.
+    if (!this.isDisposed) {
+      this.diagnostics?.recordState('idle')
+      this.isDisposed = true
+      this.playbackObservers.clear()
+      this.cancelSourceOperations()
+      this.endFrameSession()
+      this.loadRequestId++
+      this.playbackIntent++
+      this.events.clear()
+      this.source = undefined
+      this.sourceCandidates = []
+      this.playlist = []
+      this.playlistIndex = -1
+      this.posterElement = undefined
+      this.hasLoadedSource = false
+      this.state = 'idle'
+      this.engineCleanup.push(() => this.engine.dispose())
+      const session = this.mediaSession
+      this.mediaSession = undefined
+      if (session) this.engineCleanup.push(() => session.dispose())
+    }
+    releaseResources(this.engineCleanup)
   }
 
   private beginMetadataLoad(startIndex = 0): Promise<void> {
     this.endFrameSession()
     const requestId = ++this.loadRequestId
+    // AI modified: automatic recovery continues the original timings and fallback history.
+    if (startIndex === 0) this.diagnostics = new PlaybackMetrics()
     const sources = this.sourceCandidates
+    const position = this.lastPosition
+    const positionIntent = this.positionIntent
     this.hasLoadedSource = false
-    this.playbackAttempt = undefined
+    this.enginePlayback = undefined
+    // AI modified: a backup inherits the pending play request, but never the failed engine operations.
+    if (startIndex === 0) this.cancelSourceOperations()
+    else this.cancelEngineOperations()
     if (!sources[startIndex]) {
       const error = new GVideoError('SOURCE_UNAVAILABLE', 'Select a video source before loading')
       this.publishError(error)
@@ -602,54 +685,157 @@ export class VideoPlayer {
         this.candidateIndex = index
         this.source = sources[index]
         try {
-          await this.engine.load(sources[index])
-          break
+          // AI modified: a fatal event can arrive between the engine resolution and the ready transition.
+          if (pending.terminalError) throw pending.terminalError
+          await this.runOperation('load', () => this.engine.load(sources[index]))
+          this.checkLoadRequest(requestId)
+          if (pending.terminalError) throw pending.terminalError
+          // AI modified: callers joining recovery wait for the saved position before they can start playback.
+          if (startIndex > 0) {
+            await restorePlaybackPosition(
+              this,
+              position,
+              () => !pending.terminalError && requestId === this.loadRequestId && positionIntent === this.positionIntent,
+              seconds => this.runOperation('seek', () => this.engine.seek(seconds)),
+            )
+            this.checkLoadRequest(requestId)
+            if (pending.terminalError) throw pending.terminalError
+          }
+          this.hasLoadedSource = true
+          this.setState('ready')
+          this.checkLoadRequest(requestId)
+          // A ready observer can synchronously report a fatal error or select a replacement.
+          if (pending.terminalError) throw pending.terminalError
+          this.metadataLoad = undefined
+          return
         } catch (cause) {
           this.checkLoadRequest(requestId)
-          if (index === sources.length - 1 || (cause instanceof GVideoError && cause.code === 'LOAD_ABORTED')) throw cause
+          if (index === sources.length - 1 || (cause instanceof GVideoError && !canTryFallback(cause.code))) throw cause
+          // AI modified: seek and quality requests belong to the failed candidate, not its replacement.
+          this.hasLoadedSource = false
+          this.diagnostics?.recordFallback(cause instanceof GVideoError ? cause.code : 'ENGINE_ERROR')
+          pending.terminalError = undefined
+          this.cancelEngineOperations()
+          this.setState('loading')
         }
       }
-      this.checkLoadRequest(requestId)
-      this.hasLoadedSource = true
-      this.setState('ready')
-      this.checkLoadRequest(requestId)
     }).catch((cause: unknown) => {
       this.checkLoadRequest(requestId)
       const error = cause instanceof GVideoError ? cause : new GVideoError('ENGINE_ERROR', 'Video load failed', cause)
+      // AI modified: a retry from the error listener must not join this failed load.
+      this.metadataLoad = undefined
+      this.rejectPlayback(error)
+      this.interruptOperation('seek', error)
+      this.interruptOperation('quality', error)
       if (error.code === 'LOAD_ABORTED') this.setState('idle')
       else this.publishError(error)
       throw error
-    }).finally(() => {
-      if (requestId === this.loadRequestId) this.metadataLoad = undefined
     })
-    this.metadataLoad = load
+    const pending: MetadataLoad = { completion: load }
+    this.metadataLoad = pending
     this.setState('loading')
     return load
   }
 
-  private startPlayback(): Promise<void> {
-    if (this.playbackAttempt) return this.playbackAttempt.completion
-    const intent = this.playbackIntent
-    const errorsBeforePlay = this.engineErrorCount
-    const attempt: PlaybackAttempt = {
-      // AI modified: register the play request before an engine can synchronously report a source failure.
-      completion: Promise.resolve().then(async () => {
-        if (this.playbackAttempt !== attempt) return attempt.recovery
-        try {
-          await this.engine.play()
-        } catch (cause) {
-          if (attempt.recovery) return attempt.recovery
-          const error = cause instanceof GVideoError ? cause : new GVideoError('ENGINE_ERROR', 'Video playback failed', cause)
-          if (intent === this.playbackIntent && errorsBeforePlay === this.engineErrorCount) this.publishError(error)
-          throw error
-        }
-        await attempt.recovery
-      }).finally(() => {
-        if (this.playbackAttempt === attempt) this.playbackAttempt = undefined
-      }),
+  private async runOperation(kind: OperationKind, start: () => Promise<void>): Promise<void> {
+    if (this.operations.has(kind)) {
+      const code = kind === 'seek' ? 'SEEK_ABORTED' : 'LOAD_ABORTED'
+      this.interruptOperation(kind, new GVideoError(code, `The video ${kind} request was superseded`))
     }
+    const operation: SourceOperation = { gate: createEngineOperationGate() }
+    this.operations.set(kind, operation)
+    observeEngineOperation(start, operation.gate)
+    try {
+      await operation.gate.completion
+      // AI modified: a lifecycle change may follow engine success before its continuation runs.
+      if (operation.terminalError) throw operation.terminalError
+    } finally {
+      if (this.operations.get(kind) === operation) this.operations.delete(kind)
+    }
+  }
+
+  private interruptOperation(kind: OperationKind, error: GVideoError): void {
+    const operation = this.operations.get(kind)
+    if (!operation) return
+    operation.terminalError ??= error
+    operation.gate.reject(operation.terminalError)
+  }
+
+  private cancelSourceOperations(): void {
+    this.selection = {}
+    this.lastPosition = 0
+    this.wantsPlayback = false
+    this.metadataLoad = undefined
+    this.finishPlayback()
+    this.cancelEngineOperations()
+  }
+
+  private cancelEngineOperations(): void {
+    for (const kind of this.operations.keys()) {
+      // AI modified: preserve the existing load and frame-capture cancellation codes on disposal.
+      if (this.isDisposed && kind === 'seek') {
+        this.interruptOperation(kind, new GVideoError('SEEK_ABORTED', 'The video seek was cancelled by disposal'))
+      } else if (this.isDisposed && kind === 'quality') {
+        this.interruptOperation(kind, new GVideoError('ENGINE_ERROR', 'The video player has been disposed'))
+      } else {
+        this.interruptOperation(kind, new GVideoError('LOAD_ABORTED', 'The video source was superseded'))
+      }
+    }
+  }
+
+  private finishPlayback(command?: 'pause' | 'stop'): void {
+    if (command && this.enginePlayback) this.enginePlayback.interruption = command
+    else this.enginePlayback = undefined
+    this.playbackAttempt?.resolve()
+    this.playbackAttempt = undefined
+  }
+
+  private rejectPlayback(error: GVideoError): void {
+    this.wantsPlayback = false
+    this.enginePlayback = undefined
+    this.playbackAttempt?.reject(error)
+    this.playbackAttempt = undefined
+  }
+
+  private startPlayback(): Promise<void> {
+    this.wantsPlayback = true
+    if (this.playbackAttempt) return this.playbackAttempt.completion
+    this.enginePlayback = undefined
+    const attempt = createEngineOperationGate()
     this.playbackAttempt = attempt
+    void this.playEngine(attempt)
     return attempt.completion
+  }
+
+  private async playEngine(attempt: EngineOperationGate): Promise<void> {
+    const requestId = this.loadRequestId
+    await Promise.resolve()
+    if (this.playbackAttempt !== attempt || requestId !== this.loadRequestId) return
+    const playback: EnginePlayback = {}
+    this.enginePlayback = playback
+    this.playbackObservers.observe(
+      () => this.engine.play(),
+      () => {
+        if (this.enginePlayback !== playback) return
+        try {
+          if (playback.interruption) {
+            // A custom engine can start after pause or stop has already returned.
+            if (!this.engine.isPaused()) this.engine[playback.interruption]()
+          } else if (this.playbackAttempt === attempt) {
+            this.finishPlayback()
+          }
+        } finally {
+          if (this.enginePlayback === playback) this.enginePlayback = undefined
+        }
+      },
+      (cause) => {
+        if (this.enginePlayback === playback) this.enginePlayback = undefined
+        if (this.playbackAttempt !== attempt || requestId !== this.loadRequestId) return
+        const error = cause instanceof GVideoError ? cause : new GVideoError('ENGINE_ERROR', 'Video playback failed', cause)
+        this.rejectPlayback(error)
+        this.publishError(error)
+      },
+    )
   }
 
   private checkSeekPosition(seconds: number): void {
@@ -666,55 +852,99 @@ export class VideoPlayer {
   }
 
   private listenToEngine<Name extends keyof VideoEngineEvents>(name: Name): void {
-    this.removeEngineListeners.push(this.engine.on(name, (payload) => {
+    this.engineCleanup.push(this.engine.on(name, (payload) => {
+      if (this.isDisposed) return
       const requestId = this.loadRequestId
       const intent = this.playbackIntent
+      // AI modified: ignore late playback notifications before they can take system controls.
+      const interruption = this.enginePlayback?.interruption
+      if (interruption && (name === 'play' || name === 'playing' || name === 'waiting')) {
+        if (name === 'playing' && !this.engine.isPaused()) this.engine[interruption]()
+        return
+      }
+      // AI modified: queued native events must agree with the active element, including browser controls.
+      if (name === 'playing' || name === 'waiting' || name === 'pause') {
+        if (!this.hasLoadedSource || this.engine.isEnded() || this.engine.isPaused() !== (name === 'pause')) return
+      }
+      if (name === 'ended' && (!this.hasLoadedSource || !this.engine.isEnded())) return
       if (name === 'error') {
         this.endFrameSession()
         const wasLoaded = this.hasLoadedSource
         // AI modified: engines release failed sources; a user-initiated retry must reopen the media.
         this.hasLoadedSource = false
-        this.engineErrorCount++
-        // AI modified: load() owns candidate errors until all usable sources have been tried.
-        if (!wasLoaded && this.metadataLoad) return
-        if (wasLoaded && this.candidateIndex + 1 < this.sourceCandidates.length) {
-          const pendingPlay = this.playbackAttempt
-          const recovery = this.recoverSource(!!pendingPlay || this.state === 'playing' || this.state === 'buffering')
-          if (pendingPlay) pendingPlay.recovery = recovery
-          void recovery.catch(() => {})
+        const error = payload as VideoEngineEvents['error']
+        // AI modified: some engines report failures only by event. Let load() try the remaining candidates.
+        if (this.metadataLoad) {
+          this.metadataLoad.terminalError ??= error
+          this.interruptOperation('load', error)
+          if (!this.operations.has('load')) this.interruptOperation('seek', error)
           return
         }
+        if (wasLoaded && canTryFallback(error.code) && this.candidateIndex + 1 < this.sourceCandidates.length) {
+          // AI modified: pause takes effect before its native event and play can resolve before playing.
+          this.diagnostics?.recordFallback(error.code)
+          void this.recoverSource(this.wantsPlayback).catch(() => {})
+          return
+        }
+        this.diagnostics?.recordError(error.code)
+        this.selection.terminalError ??= error
+        this.interruptOperation('seek', error)
+        this.interruptOperation('quality', error)
+        this.rejectPlayback(error)
       }
+      if (name === 'loadeddata' && (this.metadataLoad || this.hasLoadedSource)) this.diagnostics?.recordFrame()
+      if (name === 'seeking') this.diagnostics?.recordState('seeking')
       if (name === 'loadstart' && this.poster !== undefined) this.getVideoElement()
-      if (name === 'timeupdate' || name === 'seeked') this.lastPosition = this.engine.getCurrentTime()
+      if (this.hasLoadedSource && (name === 'timeupdate' || name === 'seeked')) this.lastPosition = (payload as VideoEngineEvents['timeupdate']).currentTime
       if (name === 'timeupdate' || name === 'seeked' || name === 'durationchange' || name === 'ratechange') this.mediaSession?.updatePosition()
+      // AI modified: a pending play request or a stale playing event cannot take the system keys.
+      if (name === 'pause' || name === 'ended') this.wantsPlayback = false
+      if (name === 'playing') {
+        this.wantsPlayback = true
+        this.mediaSession?.activate()
+      }
       const state = playbackStates[name]
-      if (state) this.setState(state)
+      if (state) {
+        this.setState(state)
+        // AI modified: a state listener may have stopped or replaced playback before the paired event.
+        if (this.state !== state || intent !== this.playbackIntent) return
+      }
       if (requestId === this.loadRequestId) this.events.emit(name, payload as VideoPlayerEvents[Name])
       if (name === 'ended' && requestId === this.loadRequestId && intent === this.playbackIntent && !this.isLooping() && this.state === 'ended') {
-        void this.next({ autoplay: true }).catch(() => {})
+        // AI modified: automatic navigation has no caller to surface a failed unload. Loads report their own errors.
+        const playlist = this.playlist
+        const nextIndex = this.playlistIndex + 1
+        void this.next({ autoplay: true }).catch((cause: unknown) => {
+          if (this.isDisposed || this.playlist !== playlist || this.playlistIndex !== nextIndex
+            || this.loadRequestId !== requestId + 1 || this.state !== 'idle') return
+          this.publishError(cause instanceof GVideoError ? cause : new GVideoError('ENGINE_ERROR', 'Video playlist continuation failed', cause))
+        })
       }
     }))
   }
 
   private async recoverSource(shouldPlay: boolean): Promise<void> {
-    const position = this.lastPosition
     const intent = this.playbackIntent
-    await this.beginMetadataLoad(this.candidateIndex + 1)
-    if (intent !== this.playbackIntent) return
-    // Restore an available VOD position; live fallbacks start at their own live edge.
-    if (position > 0 && Number.isFinite(this.getDuration()) && this.getSeekableRanges().some(range => range.start <= position && position <= range.end)) {
-      try { await this.seek(position) } catch { /* Continue from the replacement's available position. */ }
-    }
-    if (shouldPlay && intent === this.playbackIntent) await this.startPlayback()
+    const pending = this.playbackAttempt
+    const recovery = this.beginMetadataLoad(this.candidateIndex + 1)
+    const requestId = this.loadRequestId
+    await recovery
+    if (!shouldPlay || intent !== this.playbackIntent || requestId !== this.loadRequestId || !this.hasLoadedSource) return
+    if (pending && this.playbackAttempt === pending) await this.playEngine(pending)
+    else await this.startPlayback()
   }
 
   private publishError(error: GVideoError): void {
+    const requestId = this.loadRequestId
+    this.diagnostics?.recordError(error.code)
     this.setState('error')
-    this.events.emit('error', error)
+    // AI modified: a state listener may already have selected a different video.
+    if (requestId === this.loadRequestId && this.state === 'error') this.events.emit('error', error)
   }
 
   private setState(state: PlaybackState): void {
+    // AI modified: playing can resume after a seek without a change to the public state.
+    this.diagnostics?.recordState(state)
     if (state === this.state) return
     this.state = state
     this.mediaSession?.setState(state)

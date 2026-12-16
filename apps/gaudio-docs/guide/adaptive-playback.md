@@ -4,7 +4,7 @@ GAudio keeps adaptive streaming optional. Importing the root `@guoxk/gaudio` ent
 
 ## Install
 
-Use the workspace build until the scoped package is published. Check `npm view @guoxk/gaudio dist-tags` for the `next` tag before running the commands below.
+Use the `next` tag for the preview release. Check available tags with `npm view @guoxk/gaudio dist-tags`.
 
 Install only the protocol dependency you use:
 
@@ -188,6 +188,8 @@ Presets configure audio VOD buffering, memory limits, ABR estimation, request ti
 
 For HLS, native browser playback ignores `hls.js` constructor settings. Use `playbackStrategy: 'hls-first'` or `'hls-only'` when you need the live or long-form HLS tuning to be enforced by `hls.js`.
 
+The live HLS preset measures latency in segments. To use seconds with `hls.js`, pass `config: { liveSyncDuration: 4, liveMaxLatencyDuration: 12 }`. Keep the maximum above the target and use one unit per update. Switching units with `updateConfig()` removes the previous unit's settings.
+
 Icecast and Shoutcast streams that browser media elements can play should use the normal `media` path today. Dedicated Icecast/Shoutcast metadata and reconnect helpers are a separate future adapter concern.
 
 ## Automatic quality switching
@@ -207,6 +209,8 @@ player.on('variantchange', ({ variantId, bitrate, reason }) => {
   console.log(variantId, bitrate, reason) // reason is 'initial', 'automatic', or 'manual'
 })
 ```
+
+DASH clock synchronization, optional XLink downloads and timed text parsing can fail while playback continues. These failures emit `streamerror` with `isFatal: false`. Let dash.js continue. If the manifest subsequently fails to load, the player tries the remaining sources before emitting `error`.
 
 Native HLS can emit `adaptivechange`, but it does not expose vendor-level manifest, variant, segment, or recoverable-error details.
 
@@ -231,6 +235,8 @@ await player.setAdaptiveQuality('auto')
 ```
 
 Variant order is implementation-owned and is not a quality ranking. Select or sort variants by `bitrate` when quality order matters.
+
+Preloading a DASH period leaves the current quality choices intact. When playback enters that period, `manifestloaded` supplies the new list. If the selected representation is missing, the player returns to automatic selection.
 
 Manual quality selection emits `variantchange` with `reason: 'manual'` when the vendor accepts the selected variant. Native HLS does not expose equivalent level controls, so manual selection can reject with `PROTOCOL_UNSUPPORTED` when the active implementation is browser-native.
 

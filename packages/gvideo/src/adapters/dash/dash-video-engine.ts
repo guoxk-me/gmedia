@@ -1,5 +1,6 @@
 import type { ErrorEvent as DashErrorEvent, FragmentRequest, MediaPlayerClass, MediaPlayerErrors, MediaPlayerSettingClass } from 'dashjs'
 import type { AdaptiveContentType, AdaptiveStreamError, AdaptiveVariant } from '../adaptive-video-types'
+import { adaptiveErrorCode, canRecoverDashError, dashErrorCategory, DashVariantIds } from '@guoxk/media-core'
 import { MediaElementVideoEngine } from '../../engine/media-element-video-engine'
 import { GVideoError } from '../../errors/errors'
 import { AdaptivePlaybackPreset } from '../adaptive-video-types'
@@ -34,17 +35,8 @@ type DashFragment = Pick<FragmentRequest, 'mediaType' | 'duration' | 'url' | 're
   representation?: { id: string }
 }
 
-function dashErrorCategory(event: DashErrorEvent, errors: MediaPlayerErrors): AdaptiveStreamError['category'] {
-  if (typeof event.error === 'object') {
-    const code: number = event.error.code
-    if ([errors.MANIFEST_LOADER_PARSING_FAILURE_ERROR_CODE, errors.MANIFEST_LOADER_LOADING_FAILURE_ERROR_CODE,
-      errors.DOWNLOAD_ERROR_ID_MANIFEST_CODE, errors.MANIFEST_ERROR_ID_PARSE_CODE,
-      errors.MANIFEST_ERROR_ID_NOSTREAMS_CODE, errors.MANIFEST_ERROR_ID_MULTIPLEXED_CODE].some(id => id === code)) return 'manifest'
-    if ([errors.FRAGMENT_LOADER_LOADING_FAILURE_ERROR_CODE, errors.SEGMENT_BASE_LOADER_ERROR_CODE,
-      errors.DOWNLOAD_ERROR_ID_CONTENT_CODE, errors.DOWNLOAD_ERROR_ID_INITIALIZATION_CODE,
-      errors.DOWNLOAD_ERROR_ID_SIDX_CODE].some(id => id === code)) return 'segment'
-    return code === errors.TIME_SYNC_FAILED_ERROR_CODE ? 'network' : 'media'
-  }
+function streamErrorCategory(event: DashErrorEvent, errors: MediaPlayerErrors): AdaptiveStreamError['category'] {
+  if (typeof event.error === 'object') return dashErrorCategory(event.error.code, errors)
   if (event.error === 'manifestError') return 'manifest'
   if (event.error === 'download') {
     if (event.event.id === 'manifest') return 'manifest'
@@ -55,33 +47,46 @@ function dashErrorCategory(event: DashErrorEvent, errors: MediaPlayerErrors): Ad
 
 export class DashVideoEngine extends MediaElementVideoEngine {
   private player?: MediaPlayerClass
+  private pendingDestroy?: MediaPlayerClass
   private variants: readonly AdaptiveVariant[] = []
+  private variantIds = new DashVariantIds()
   private qualitySelection = 'auto'
+  private pendingManualId?: string
 
   constructor(private readonly options: DashAdapterOptions, element?: HTMLVideoElement) {
     super(element)
   }
 
-  getActiveAdaptivePlayback() { return this.player ? playback : undefined }
-  getAdaptiveVariants(): readonly AdaptiveVariant[] { return this.variants }
+  getActiveAdaptivePlayback() { return this.player ? { ...playback } : undefined }
+  getAdaptiveVariants(): readonly AdaptiveVariant[] { return this.variants.map(variant => ({ ...variant })) }
   getAdaptiveQualitySelection(): string { return this.qualitySelection }
 
   async setAdaptiveQuality(variantId: string): Promise<void> {
     const player = this.player
     if (!player) throw new GVideoError('PROTOCOL_UNSUPPORTED', 'Load a DASH stream before selecting its quality')
     const useAuto = variantId === 'auto'
-    if (!useAuto && !this.variants.some(variant => variant.id === variantId)) {
+    const representationId = this.variantIds.representationId(variantId)
+    if (!useAuto && representationId === undefined) {
       throw new GVideoError('ADAPTIVE_STREAM_ERROR', `Unknown DASH video representation: ${variantId}`)
     }
     const previous = this.qualitySelection
+    const previousManualId = this.pendingManualId
     this.qualitySelection = variantId
+    this.pendingManualId = useAuto ? undefined : variantId
     try {
       // AI modified: lock only the video adaptation set so audio remains independently adaptive.
       player.updateSettings({ streaming: { abr: { autoSwitchBitrate: { video: useAuto } } } })
-      if (!useAuto) player.setRepresentationForTypeById('video', variantId, true)
+      if (representationId !== undefined && this.player === player) player.setRepresentationForTypeById('video', representationId, true)
     } catch (cause) {
-      this.qualitySelection = previous
-      player.updateSettings({ streaming: { abr: { autoSwitchBitrate: { video: previous === 'auto' } } } })
+      if (this.player === player) {
+        this.qualitySelection = previous
+        this.pendingManualId = previousManualId
+        try {
+          player.updateSettings({ streaming: { abr: { autoSwitchBitrate: { video: previous === 'auto' } } } })
+        } catch {
+          // Preserve the original vendor failure if restoring automatic switching also fails.
+        }
+      }
       throw new GVideoError('ADAPTIVE_STREAM_ERROR', 'DASH quality selection failed', cause)
     }
   }
@@ -98,24 +103,38 @@ export class DashVideoEngine extends MediaElementVideoEngine {
     this.player = player
     const names = MediaPlayer.events
 
+    let activePeriod: string | undefined
+    // AI modified: ignore preloading and accept dash.js switches that supply only toStreamInfo.
+    const activatePeriod = (periodId: string) => {
+      if (signal.aborted || activePeriod === periodId) return
+      const stream = player.getActiveStream()
+      if (stream && stream.getId() !== periodId) return
+      activePeriod = periodId
+      this.refreshManifest(player, manifestUrl, periodId)
+    }
     player.on(names.STREAM_INITIALIZED, event => {
-      if (signal.aborted || event.error) return
-      const activeStream = player.getActiveStream()
-      if (activeStream && activeStream.getId() !== event.streamInfo.id) return
-      this.refreshManifest(player, manifestUrl, event.streamInfo.id)
+      if (!event.error) activatePeriod(event.streamInfo.id)
     })
-    player.on(names.PERIOD_SWITCH_COMPLETED, event => {
-      if (!signal.aborted && event.fromStreamInfo && event.toStreamInfo) {
-        this.refreshManifest(player, manifestUrl, event.toStreamInfo.id)
+    player.on(names.STREAM_UPDATED, event => {
+      // AI modified: a live manifest may update the current period without switching periods.
+      if (signal.aborted || activePeriod === undefined || !('streamInfo' in event)) return
+      const info = event.streamInfo
+      if (info && typeof info === 'object' && 'id' in info && info.id === activePeriod && player.getActiveStream()?.getId() === activePeriod) {
+        this.refreshManifest(player, manifestUrl, activePeriod)
       }
     })
+    player.on(names.PERIOD_SWITCH_COMPLETED, event => {
+      if (activePeriod !== undefined && event.toStreamInfo) activatePeriod(event.toStreamInfo.id)
+    })
     player.on(names.QUALITY_CHANGE_RENDERED, event => {
-      if (signal.aborted || event.mediaType !== 'video') return
-      const id = event.newRepresentation.id
+      if (signal.aborted || event.mediaType !== 'video' || (event.streamId && event.streamId !== activePeriod)) return
+      const id = this.variantIds.publicId(event.newRepresentation.id)
+      const isManual = id !== undefined && id === this.pendingManualId
+      if (isManual) this.pendingManualId = undefined
       this.events.emit('variantchange', {
-        ...playback, variantId: id, previousVariantId: event.oldRepresentation?.id,
+        ...playback, variantId: id, previousVariantId: this.variantIds.publicId(event.oldRepresentation?.id),
         bitrate: event.newRepresentation.bandwidth,
-        reason: id === this.qualitySelection ? 'manual' : event.oldRepresentation ? 'automatic' : 'initial',
+        reason: isManual ? 'manual' : event.oldRepresentation ? 'automatic' : 'initial',
       })
     })
     const reportSegment = (name: 'segmentloadstart' | 'segmentloaded', request: DashFragment) => {
@@ -123,7 +142,7 @@ export class DashVideoEngine extends MediaElementVideoEngine {
       this.events.emit(name, {
         ...playback,
         url: request.url ?? undefined,
-        variantId: request.representation?.id ?? request.representationId,
+        variantId: this.variantIds.segmentId(request),
         duration: Number.isFinite(request.duration) ? request.duration : undefined,
       })
     }
@@ -133,15 +152,15 @@ export class DashVideoEngine extends MediaElementVideoEngine {
     })
     player.on(names.ERROR, event => {
       if (signal.aborted) return
-      const category = dashErrorCategory(event, MediaPlayer.errors)
+      const category = streamErrorCategory(event, MediaPlayer.errors)
       const code = typeof event.error === 'object' ? String(event.error.code) : event.error
-      // Timed-text and clock synchronization failures can leave the video stream playable.
-      const isFatal = event.error !== 'cc' && !(typeof event.error === 'object'
-        && [MediaPlayer.errors.TIME_SYNC_FAILED_ERROR_CODE, MediaPlayer.errors.TIMED_TEXT_ERROR_ID_PARSE_CODE].some(id => id === event.error.code))
+      // AI modified: keep the current source while dash.js can use the inline period after a failed XLink request.
+      const isFatal = typeof event.error === 'object'
+        ? !canRecoverDashError(event.error.code, MediaPlayer.errors)
+        : event.error !== 'cc'
       this.events.emit('streamerror', { ...playback, category, isFatal, code, cause: event })
       if (isFatal && !signal.aborted) {
-        const failure = category === 'manifest' ? 'MANIFEST_ERROR' : category === 'segment' ? 'SEGMENT_ERROR' : 'ADAPTIVE_STREAM_ERROR'
-        this.failSession(new GVideoError(failure, `DASH playback failed (${code})`, event))
+        this.failSession(new GVideoError(adaptiveErrorCode(category), `DASH playback failed (${code})`, event))
       }
     })
     const buffer = bufferProfiles[this.options.preset ?? AdaptivePlaybackPreset.Balanced]
@@ -149,29 +168,36 @@ export class DashVideoEngine extends MediaElementVideoEngine {
     player.updateSettings(contentSettings[this.options.contentType ?? 'vod'])
     if (this.options.settings) player.updateSettings(this.options.settings)
     if (element.crossOrigin === 'use-credentials') player.setXHRWithCredentialsForType('default', true)
-    this.events.emit('adaptivechange', playback)
+    this.events.emit('adaptivechange', { ...playback })
     if (!signal.aborted) player.initialize(element, manifestUrl, false)
   }
 
   private refreshManifest(player: MediaPlayerClass, url: string, periodId: string): void {
-    this.variants = player.getRepresentationsByType('video', periodId).map(representation => ({
-      id: representation.id, bitrate: representation.bandwidth, codecs: representation.codecs ?? undefined,
+    const representations = player.getRepresentationsByType('video', periodId)
+    const ids = this.variantIds.refresh(representations)
+    this.variants = representations.map((representation, index) => ({
+      id: ids[index], bitrate: representation.bandwidth, codecs: representation.codecs ?? undefined,
       width: representation.width || undefined, height: representation.height || undefined, frameRate: representation.frameRate || undefined,
     }))
-    if (this.qualitySelection !== 'auto' && !this.variants.some(variant => variant.id === this.qualitySelection)) {
+    if (this.qualitySelection !== 'auto' && this.variantIds.representationId(this.qualitySelection) === undefined) {
       this.qualitySelection = 'auto'
+      this.pendingManualId = undefined
       player.updateSettings({ streaming: { abr: { autoSwitchBitrate: { video: true } } } })
     }
-    this.events.emit('manifestloaded', { ...playback, url, variants: this.variants })
+    this.events.emit('manifestloaded', { ...playback, url, variants: this.getAdaptiveVariants() })
   }
 
   protected override detachSourceUrl(): void {
-    const player = this.player
+    // AI modified: a failed destroy remains retryable without exposing an inactive DASH session.
+    this.pendingDestroy ??= this.player
     this.player = undefined
     this.variants = []
+    this.variantIds = new DashVariantIds()
+    this.pendingManualId = undefined
     this.qualitySelection = 'auto'
     try {
-      player?.destroy()
+      this.pendingDestroy?.destroy()
+      this.pendingDestroy = undefined
     } finally {
       super.detachSourceUrl()
     }

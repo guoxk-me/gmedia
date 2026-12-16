@@ -9,7 +9,7 @@ import type {
   PreloadMode,
   TimeRange,
 } from './audio-engine-types'
-import { mediaTimeRanges } from '@guoxk/media-core'
+import { mediaSeekTarget, mediaTimeRanges, reachedMediaTime } from '@guoxk/media-core'
 import { AudioAnalyzer } from '../analysis/audio-analyzer'
 import { GAudioError } from '../errors/errors'
 import { EventEmitter } from '../events/event-emitter'
@@ -429,9 +429,7 @@ export class MediaElementAudioEngine implements AudioEngine {
    */
   async seek(seconds: number): Promise<void> {
     this.#assertUsable()
-    await this.#seekMediaElement(Math.max(0, seconds), (targetTime) => {
-      this.audioElement.currentTime = targetTime
-    })
+    await this.#seekMediaElement(Math.max(0, seconds), false)
   }
 
   /**
@@ -443,7 +441,7 @@ export class MediaElementAudioEngine implements AudioEngine {
     this.#assertUsable()
     // AI modified: prefer optimized browser seeking while retaining a standard seek fallback.
     if (typeof this.audioElement.fastSeek === 'function') {
-      await this.#seekMediaElement(Math.max(0, seconds), targetTime => this.audioElement.fastSeek?.(targetTime))
+      await this.#seekMediaElement(Math.max(0, seconds), true)
       return
     }
     await this.seek(seconds)
@@ -1276,8 +1274,9 @@ export class MediaElementAudioEngine implements AudioEngine {
     this.audioElement.pause()
   }
 
-  async #seekMediaElement(targetTime: number, startSeek: (targetTime: number) => void): Promise<void> {
+  async #seekMediaElement(seconds: number, canSeekToKeyframe: boolean): Promise<void> {
     this.cancelActiveSeek()
+    const targetTime = mediaSeekTarget(this.audioElement, seconds)
 
     await new Promise<void>((resolve, reject) => {
       const abortController = new AbortController()
@@ -1295,7 +1294,11 @@ export class MediaElementAudioEngine implements AudioEngine {
         }
         this.#activeSeekRequest = undefined
         abortController.abort()
-        resolve()
+        // AI modified: seeked can land at zero or at the buffered edge on a sequential HTTP response.
+        if (canSeekToKeyframe || reachedMediaTime(this.audioElement.currentTime, targetTime))
+          resolve()
+        else
+          reject(new GAudioError('SOURCE_UNAVAILABLE', 'Could not reach the requested audio position'))
       }
       const fail = (): void => {
         if (this.#activeSeekRequest !== activeSeekRequest) {
@@ -1340,7 +1343,10 @@ export class MediaElementAudioEngine implements AudioEngine {
 
       try {
         // AI modified: seek promises now resolve after browser seek completion when one is reported.
-        startSeek(targetTime)
+        if (canSeekToKeyframe)
+          this.audioElement.fastSeek(targetTime)
+        else
+          this.audioElement.currentTime = targetTime
       }
       catch (error) {
         if (this.#activeSeekRequest !== activeSeekRequest) {

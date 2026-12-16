@@ -41,11 +41,16 @@ jobs:
       - run: pnpm run test
       - run: pnpm run coverage
       - run: pnpm run build
+      # AI modified: workspace links can hide broken declaration imports and accidental runtime dependencies.
+      - run: node tooling/verify-gplayer-package.mjs
       # AI modified: exercise every configured browser project before accepting a package artifact.
       - run: pnpm exec playwright install --with-deps chromium firefox webkit
       - uses: ./.github/actions/start-audio
       # AI modified: core media regressions run independently of documentation UI tests.
       - run: pnpm exec playwright test --config playwright.video.config.ts
+      # AI modified: the full suite above uses Chromium. Check the same controller contract in both other engines.
+      - run: pnpm exec playwright test --config playwright.video.config.ts --browser=firefox player-controller.spec.ts
+      - run: pnpm exec playwright test --config playwright.video.config.ts --browser=webkit player-controller.spec.ts
       - run: pnpm run test:browser:core
       - run: pnpm run e2e
         env:

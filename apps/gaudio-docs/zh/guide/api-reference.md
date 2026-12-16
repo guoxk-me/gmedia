@@ -68,7 +68,7 @@ await player.load()
 await player.next({ autoplay: true })
 ```
 
-播放列表 track 在 `ended` 后会自动续播下一首。某个 track 加载失败时，GAudio 会按顺序尝试它的 `fallbackSources`，全部失败后才发出加载错误。
+播放列表 track 在 `ended` 后会自动续播下一首。加载失败或播放中发生致命错误时，GAudio 会按顺序尝试当前音轨剩余的 `fallbackSources`。各个源应使用相同的内容和时间轴。如果备用点播源的可定位区间覆盖上次记录的进度，播放器会恢复该进度。暂停会取消自动续播，停止会回到起点，切源会取消恢复。所有候选源都失败后才会触发 `error`。
 
 视频辅助音频或多语言配音应该放在同一个 playlist track 的 `audioTracks` 中：
 
@@ -108,6 +108,10 @@ await player.selectAudioTrack('en')
 | `seek(seconds)` | `Promise<void>` | 非负精确跳转。 |
 | `fastSeek(seconds)` | `Promise<void>` | 浏览器支持时使用原生优化跳转。 |
 
+原生引擎会把目标限制在点播时长或直播窗口内，再核对 `seek()` 实际到达的位置，允许浏览器时钟有 100 毫秒的舍入误差。如果浏览器回到起点或停在缓冲区边缘，未到达目标，定位请求会以 `SOURCE_UNAVAILABLE` 拒绝，当前音源仍可继续播放。原生 `fastSeek()` 允许落在附近，不支持时回退到精确定位。
+
+播放大文件时，建议服务器支持字节范围请求，返回 `206 Partial Content` 和匹配的 `Content-Range`。只支持顺序下载时，只要浏览器能到达目标，定位仍可成功。WebKit 加载慢速顺序传输的 WAV 时，可能在读取元数据前就报 `UNSUPPORTED_FORMAT`。
+
 设置：
 
 | API | 返回 | 说明 |
@@ -125,6 +129,7 @@ await player.selectAudioTrack('en')
 | API | 返回 | 说明 |
 | --- | --- | --- |
 | `getState()` | `PlaybackState` | 公共生命周期状态。 |
+| `getPlaybackDiagnostics()` | `PlaybackDiagnostics \| undefined` | 本次加载的只读诊断，加载前或更换来源后返回 `undefined`。 |
 | `getCurrentTime()` | `number` | 秒。 |
 | `getDuration()` | `number` | 秒；未知时为 `0`。 |
 | `isPaused()` | `boolean` | Engine 暂停状态。 |
@@ -169,6 +174,12 @@ if (highestBitrateVariant) {
 ```
 
 Variant 顺序由 implementation 决定。按音质排名选择前，应先按 `bitrate` 排序。
+
+## PlaybackDiagnostics
+
+`readyMs` 和 `firstPlayMs` 从本次加载开始计时，分别到首次就绪和首次收到 `playing`，单位为毫秒。手动开始播放前的等待也计入 `firstPlayMs`。尚未发生的时间点和音频的 `firstFrameMs` 均为 `undefined`。
+
+`stallCount` 和 `stallDurationMs` 统计播放开始后的卡顿次数与累计毫秒数，含读取时仍在进行的卡顿，排除启动和定位等待。自动切换备用源延续本次统计。`fallbackCount` 是切换总数，`fallbacks` 只保留最近 16 次的来源序号（从 0 开始）、切换时间和错误码。`lastErrorCode` 在恢复后仍可读取。显式重新加载会重置统计。诊断只在本地读取，不保存 URL 或原始错误。
 
 ## AudioPlayerOptions
 

@@ -1,11 +1,49 @@
 import { describe, expect, it, vi } from 'vitest'
-import { EventListeners } from './index'
+import { LiveEventListeners, SnapshotEventListeners } from './index'
 
 describe('shared event subscriptions', () => {
-  it.each([{ mode: 'live' }, { mode: 'snapshot', reportError: vi.fn() }] as const)(
-    'deduplicates handlers and supports nested dispatch in $mode mode',
-    (dispatch) => {
-      const listeners = new EventListeners<{ seek: number }>(dispatch)
+  it.each(['live', 'snapshot'])(
+    'keeps a replacement subscription when stale cleanup runs in %s mode',
+    (mode) => {
+      const events = mode === 'live' ? new LiveEventListeners<{ seek: number }>() : new SnapshotEventListeners<{ seek: number }>(vi.fn())
+      const onSeek = vi.fn()
+      for (const remove of ['unsubscribe', 'off', 'clear', 'all']) {
+        const stale = events.on('seek', onSeek)
+        const duplicate = events.on('seek', onSeek)
+        if (remove === 'unsubscribe')
+          stale()
+        if (remove === 'off')
+          events.off('seek', onSeek)
+        if (remove === 'clear')
+          events.clear('seek')
+        if (remove === 'all')
+          events.clear()
+        const current = events.on('seek', onSeek)
+        stale()
+        duplicate()
+        events.emit('seek', 1)
+        current()
+        events.emit('seek', 2)
+      }
+      expect(onSeek.mock.calls).toEqual([[1], [1], [1], [1]])
+    },
+  )
+
+  it('keeps live iteration when the last listener is replaced during a nested emit', () => {
+    const events = new LiveEventListeners<{ seek: number }>()
+    const onSeek = vi.fn()
+    events.once('seek', () => {
+      events.emit('seek', 2)
+      events.on('seek', onSeek)
+    })
+    events.emit('seek', 1)
+    expect(onSeek.mock.calls).toEqual([[1]])
+  })
+
+  it.each(['live', 'snapshot'])(
+    'deduplicates handlers and supports nested dispatch in %s mode',
+    (mode) => {
+      const listeners = mode === 'live' ? new LiveEventListeners<{ seek: number }>() : new SnapshotEventListeners<{ seek: number }>(vi.fn())
       const onSeek = vi.fn((position: number) => {
         if (position === 1)
           listeners.emit('seek', 2)
@@ -26,7 +64,7 @@ describe('shared event subscriptions', () => {
 
   it('reports failures without interrupting the current snapshot', () => {
     const reportError = vi.fn()
-    const listeners = new EventListeners<{ play: number }>({ mode: 'snapshot', reportError })
+    const listeners = new SnapshotEventListeners<{ play: number }>(reportError)
     const failure = new Error('unavailable')
     const onPlay = vi.fn()
     listeners.on('play', () => {
@@ -42,7 +80,7 @@ describe('shared event subscriptions', () => {
   })
 
   it('clears specific keys and all keys without calling stale listeners', () => {
-    const listeners = new EventListeners<{ 0: number, end: number }>({ mode: 'snapshot', reportError: vi.fn() })
+    const listeners = new SnapshotEventListeners<{ 0: number, end: number }>(vi.fn())
     const record = vi.fn()
     const unsubscribe = listeners.on(0, record)
     unsubscribe()

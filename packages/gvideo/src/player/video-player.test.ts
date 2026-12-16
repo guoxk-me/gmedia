@@ -23,7 +23,14 @@ describe('VideoPlayer', () => {
     engine.emit('resize', { width: 320, height: 240 })
     engine.emit('resize', { width: 640, height: 480 })
     expect(onResize).toHaveBeenCalledExactlyOnceWith({ width: 320, height: 240 })
-    for (const name of ['playing', 'waiting', 'pause', 'ended'] as const) engine.emit(name, undefined)
+    // AI modified: native events follow the element's state changes.
+    engine.isPlaying = true
+    engine.emit('playing', undefined)
+    engine.emit('waiting', undefined)
+    engine.isPlaying = false
+    engine.emit('pause', undefined)
+    engine.ended = true
+    engine.emit('ended', undefined)
     engine.emit('error', new GVideoError('DECODE_FAILED', 'Lost frame'))
     expect(states).toEqual(['idle', 'loading', 'ready', 'playing', 'buffering', 'paused', 'ended', 'error'])
     player.setMuted(false)

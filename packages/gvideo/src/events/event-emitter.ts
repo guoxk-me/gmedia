@@ -1,11 +1,11 @@
-import { EventListeners } from '@guoxk/media-core'
+import { LiveEventListeners } from '@guoxk/media-core'
 
 type EventHandler<Payload> = (payload: Payload) => void
 
 /** A small strongly typed event emitter keyed by an event-to-payload map. */
 export class EventEmitter<Events extends object> {
   // AI modified: retain the public emitter API while sharing subscription management.
-  private readonly handlers = new EventListeners<Events>({ mode: 'live' })
+  private readonly handlers = new LiveEventListeners<Events>()
 
   /**
    * Registers an event listener.

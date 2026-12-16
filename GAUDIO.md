@@ -24,7 +24,7 @@ Use the core package for MP3, AAC, WAV, OGG, local files, podcast-style queues, 
 
 ## Install
 
-Use the workspace build until the scoped package is published. Check `npm view @guoxk/gaudio dist-tags` for the `next` tag before running the commands below.
+Use the `next` tag for the preview release. Check available tags with `npm view @guoxk/gaudio dist-tags`.
 
 ```bash
 pnpm add @guoxk/gaudio@next
@@ -89,9 +89,11 @@ TypeScript consumers of `@guoxk/gaudio/dash` must use `node16`, `nodenext`, or `
 
 An `HTMLAudioElement` passed directly to `MediaElementAudioEngine` may be empty or use its own `src`, but it must not contain child `<source>` elements. Pass ordered source candidates through `AudioPlayer` source and fallback APIs so browser-native selection cannot reactivate an old resource after engine cleanup.
 
+GAudio tries the selected track’s remaining `fallbackSources` in order if loading fails or the engine reports a fatal error during playback. Use the same content and timeline for every source. GAudio restores the last known position when it falls within a seekable range of the replacement VOD. Pause cancels automatic resume, stop resets the position, and a new source cancels recovery. Only the final failure reaches `error`.
+
 Playback settings use last-accepted-change precedence. A successful `AudioPlayer` setting call becomes current immediately; later `volumechange` or `ratechange` events from the active native, adaptive, or custom engine become current before listeners are notified. Those current values are applied when playback changes protocol. Settings without an engine event—preload, autoplay, loop, and pitch preservation—change only through the player API.
 
-When multiple players enable Media Session, the most recently confirmed playing player owns system controls. Call `activateMediaSession()` to give a paused player ownership without starting playback. Awaiting owner disposal restores the previous eligible player; if the browser rejects that restoration, repeat `dispose()` to retry the unfinished handoff.
+When multiple players enable Media Session (including GVideo from this workspace), the most recently confirmed playing player owns system controls. Call `activateMediaSession()` to give a paused player ownership without starting playback. Awaiting owner disposal restores the previous eligible player; if the browser rejects that restoration, repeat `dispose()` to retry the unfinished handoff.
 
 ## Quick Start
 

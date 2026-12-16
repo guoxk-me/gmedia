@@ -41,3 +41,33 @@ export interface VideoPlayerOptions {
   preservesPitch?: boolean
   playsInline?: boolean
 }
+
+// AI modified: standalone declarations must not reference the private media-core package.
+/** Local timings in milliseconds since the current load began, including automatic retries. */
+export interface PlaybackDiagnostics {
+  /** First ready state, including time spent opening backups. */
+  readonly readyMs: number | undefined
+  /** First confirmed playing state, including any delay before play was requested. */
+  readonly firstPlayMs: number | undefined
+  /** First video loadeddata event, or undefined for audio or until frame data is available. */
+  readonly firstFrameMs: number | undefined
+  /** Waiting intervals after playback began, excluding startup and seeking. */
+  readonly stallCount: number
+  /** Cumulative waiting time, including any ongoing stall. */
+  readonly stallDurationMs: number
+  /** Total number of automatic switches since the load began. */
+  readonly fallbackCount: number
+  /** Latest 16 switches in order, with zero-based candidate indices. */
+  readonly fallbacks: readonly {
+    /** Candidate that failed. */
+    readonly fromIndex: number
+    /** Backup selected next. */
+    readonly toIndex: number
+    /** Elapsed milliseconds when the switch began. */
+    readonly atMs: number
+    /** Failure that triggered this switch. */
+    readonly errorCode: string
+  }[]
+  /** Latest fallback cause or player failure, retained after recovery. */
+  readonly lastErrorCode: string | undefined
+}

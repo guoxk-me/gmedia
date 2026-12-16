@@ -1,26 +1,47 @@
-import type { PlaybackTarget, PlayerSnapshot } from './playback-target.js'
+import type { PlaybackDiagnostics, PlaybackTarget, PlayerSnapshot } from './playback-target.js'
 import { playbackEvents } from './playback-target.js'
 
 type Subscriber = (snapshot: PlayerSnapshot) => void
 
+// AI modified: a host may keep the cleanup function long after its UI and controller detach.
+function createUnsubscribe(remove: (() => void) | undefined): () => void {
+  return () => {
+    const detach = remove
+    remove = undefined
+    detach?.()
+  }
+}
+
 /** Framework-independent controls for a caller-owned audio or video player. */
 export class PlayerController<Source, Track> {
   private readonly detachListeners: Array<() => void> = []
-  private readonly subscribers = new Set<Subscriber>()
+  private readonly subscribers = new Map<Subscriber, () => void>()
+  private dispatchOrder?: readonly Subscriber[]
+  private readonly snapshotKeys: readonly (keyof PlayerSnapshot)[]
   private snapshot: PlayerSnapshot
-  private isDisposed = false
-  private pendingPlay?: symbol
+  private target?: PlaybackTarget<Source, Track>
+  private pendingPlay?: { playlistIndex: number }
 
-  constructor(private readonly player: PlaybackTarget<Source, Track>) {
+  constructor(player: PlaybackTarget<Source, Track>) {
+    this.target = player
     this.snapshot = Object.freeze(this.readSnapshot())
+    this.snapshotKeys = Object.keys(this.snapshot) as (keyof PlayerSnapshot)[]
     const update = () => this.refresh()
+    const updateTimeline = () => this.publish(this.snapshot.error, this.snapshot)
     try {
-      for (const event of playbackEvents)
-        this.detachListeners.push(player.on(event, update))
+      for (const event of playbackEvents) {
+        const listener = event === 'timeupdate' || event === 'bufferupdate' ? updateTimeline : update
+        this.detachListeners.push(player.on(event, listener))
+      }
       this.detachListeners.push(player.on('error', error => this.publish(error)))
     }
     catch (error) {
-      this.dispose()
+      try {
+        this.dispose()
+      }
+      catch {
+        // Preserve the subscription failure that prevented construction.
+      }
       throw error
     }
   }
@@ -30,205 +51,290 @@ export class PlayerController<Source, Track> {
     return this.snapshot
   }
 
+  /** Read current load timings when supported, without changing the subscribed snapshot. */
+  getPlaybackDiagnostics(): PlaybackDiagnostics | undefined {
+    // AI modified: timing samples are pull-only so an open stall never causes subscriber updates.
+    return this.requireActive().getPlaybackDiagnostics?.()
+  }
+
   /** Immediately deliver the current snapshot, then only distinct updates. */
   subscribe(listener: Subscriber): () => void {
     this.requireActive()
     const notify: Subscriber = snapshot => listener(snapshot)
-    this.subscribers.add(notify)
+    const unsubscribe = createUnsubscribe(() => {
+      this.subscribers.delete(notify)
+      this.dispatchOrder = undefined
+    })
+    this.subscribers.set(notify, unsubscribe)
+    this.dispatchOrder = undefined
     try {
       notify(this.snapshot)
     }
     catch (error) {
-      this.subscribers.delete(notify)
+      unsubscribe()
       throw error
     }
-    return () => {
-      this.subscribers.delete(notify)
-    }
+    return unsubscribe
   }
 
   /** Re-read a silent change made directly on the underlying player. */
   refresh(): void {
-    if (!this.isDisposed)
+    if (this.target)
       this.publish(this.snapshot.error)
   }
 
+  /** Select a source without opening it. Use load() or play() to start loading. */
   setSource(source: Source): void {
-    this.requireActive()
-    this.pendingPlay = undefined
-    this.player.setSource(source)
-    this.refresh()
+    this.changeSelection(player => player.setSource(source))
   }
 
+  /** Select a playlist and optional zero-based starting index without loading. */
   setPlaylist(tracks: readonly Track[], options?: { startIndex?: number }): void {
-    this.requireActive()
-    this.pendingPlay = undefined
-    this.player.setPlaylist(tracks, options)
-    this.refresh()
+    this.changeSelection(player => player.setPlaylist(tracks, options))
   }
 
+  /** Load the next entry, resolving false at the boundary. Omitted autoplay follows the player. */
   next(options?: { autoplay?: boolean }): Promise<boolean> {
-    return this.run(() => this.player.next(options))
+    return this.run(player => player.next(options), options?.autoplay ? this.snapshot.playlistIndex + 1 : undefined)
   }
 
+  /** Load the previous entry, resolving false at the boundary. Omitted autoplay follows the player. */
   previous(options?: { autoplay?: boolean }): Promise<boolean> {
-    return this.run(() => this.player.previous(options))
+    return this.run(player => player.previous(options), options?.autoplay ? this.snapshot.playlistIndex - 1 : undefined)
   }
 
-  load(): Promise<void> {
-    return this.run(() => {
-      this.pendingPlay = undefined
-      return this.player.load()
-    })
+  async load(): Promise<void> {
+    const player = this.requireActive()
+    // AI modified: both SDKs capture autoplay on load. Custom targets may omit this optional capability.
+    const shouldPlay = 'getAutoplay' in player && typeof player.getAutoplay === 'function' && player.getAutoplay() === true
+    this.pendingPlay = undefined
+    await this.run(target => target.load(), shouldPlay ? player.getPlaylistIndex() : undefined)
   }
 
-  async play(): Promise<void> {
-    this.requireActive()
-    // AI modified: a second toggle during startup pauses the outstanding play intent.
-    const intent = Symbol('play')
-    this.pendingPlay = intent
-    try {
-      await this.player.play()
-    }
-    finally {
-      if (this.pendingPlay === intent)
-        this.pendingPlay = undefined
-      this.refresh()
-    }
+  play(): Promise<void> {
+    return this.run(player => player.play(), this.snapshot.playlistIndex)
   }
 
+  /** Pause an active or pending play request, otherwise start playback. */
   async togglePlay(): Promise<void> {
-    this.requireActive()
-    if (this.pendingPlay || !this.player.isPaused())
+    const player = this.requireActive()
+    if (this.pendingPlay || !player.isPaused())
       this.pause()
     else
       await this.play()
   }
 
   pause(): void {
-    this.requireActive()
+    const player = this.requireActive()
     this.pendingPlay = undefined
-    this.player.pause()
+    player.pause()
     this.refresh()
   }
 
   stop(): void {
-    this.requireActive()
+    const player = this.requireActive()
     this.pendingPlay = undefined
-    this.player.stop()
+    player.stop()
     this.refresh()
   }
 
+  /** Seek to an absolute time in seconds. */
   seek(seconds: number): Promise<void> {
-    return this.run(() => this.player.seek(seconds))
+    return this.run(player => player.seek(seconds))
   }
 
   /** Seek by a fraction of a known, finite timeline. */
   async seekToProgress(progress: number): Promise<void> {
-    this.requireActive()
+    const player = this.requireActive()
     if (!Number.isFinite(progress) || progress < 0 || progress > 1)
       throw new RangeError('Progress must be between 0 and 1')
-    const duration = this.player.getDuration()
+    const duration = player.getDuration()
     if (!Number.isFinite(duration) || duration <= 0)
       throw new RangeError('Seeking by progress requires a known duration')
     await this.seek(duration * progress)
   }
 
   setVolume(volume: number): void {
-    this.requireActive()
-    this.player.setVolume(volume)
+    this.requireActive().setVolume(volume)
     this.refresh()
   }
 
   setMuted(isMuted: boolean): void {
-    this.requireActive()
-    this.player.setMuted(isMuted)
+    this.requireActive().setMuted(isMuted)
     this.refresh()
   }
 
   setLoop(isLooping: boolean): void {
-    this.requireActive()
-    this.player.setLoop(isLooping)
+    this.requireActive().setLoop(isLooping)
     this.refresh()
   }
 
   setPlaybackRate(rate: number): void {
-    this.requireActive()
-    this.player.setPlaybackRate(rate)
+    this.requireActive().setPlaybackRate(rate)
     this.refresh()
   }
 
+  /** Select a variant ID from the current manifest or use "auto" for automatic selection. */
   setAdaptiveQuality(variantId: string): Promise<void> {
-    return this.run(() => this.player.setAdaptiveQuality(variantId))
+    return this.run(player => player.setAdaptiveQuality(variantId))
   }
 
   /** Detach only this controller. The caller still owns playback and disposal. */
   dispose(): void {
-    if (this.isDisposed)
-      return
-    this.isDisposed = true
-    this.subscribers.clear()
-    for (const detach of this.detachListeners)
-      detach()
-    this.detachListeners.length = 0
+    // AI modified: retaining the last controller snapshot must not keep the entire player alive.
+    this.target = undefined
+    this.pendingPlay = undefined
+    for (const unsubscribe of this.subscribers.values())
+      unsubscribe()
+    // AI modified: a target can fail to detach one event. Leave just those failures for a retry.
+    const failures: unknown[] = []
+    for (const detach of this.detachListeners.splice(0)) {
+      try {
+        detach()
+      }
+      catch (error) {
+        this.detachListeners.push(detach)
+        failures.push(error)
+      }
+    }
+    if (failures.length)
+      throw failures[0]
   }
 
-  private requireActive(): void {
-    if (this.isDisposed)
+  private requireActive(): PlaybackTarget<Source, Track> {
+    if (!this.target)
       throw new Error('PlayerController has been disposed')
+    return this.target
   }
 
-  private async run<Outcome>(command: () => Promise<Outcome>): Promise<Outcome> {
-    this.requireActive()
+  private changeSelection(select: (player: PlaybackTarget<Source, Track>) => void): void {
+    const player = this.requireActive()
+    // AI modified: the new selection may keep the same index and synchronously request play from idle.
+    const previous = this.pendingPlay
+    const before = this.snapshot
+    this.pendingPlay = undefined
+    let succeeded = false
     try {
-      return await command()
+      select(player)
+      succeeded = true
     }
     finally {
-      this.refresh()
+      this.refreshAfterCommand(succeeded)
+      // Validation can reject the selection without replacing the active playback request.
+      if (!succeeded && this.target && !this.pendingPlay && this.snapshot === before)
+        this.pendingPlay = previous
     }
   }
 
-  private readSnapshot(error?: PlayerSnapshot['error']): PlayerSnapshot {
-    const player = this.player
+  private refreshAfterCommand(succeeded: boolean): void {
+    // AI modified: teardown can fail after selection commits. A failed query must not hide the command error.
+    try {
+      this.refresh()
+    }
+    catch (error) {
+      if (succeeded)
+        throw error
+    }
+  }
+
+  private async run<Outcome>(command: (player: PlaybackTarget<Source, Track>) => Promise<Outcome>, autoplayIndex?: number): Promise<Outcome> {
+    const player = this.requireActive()
+    // AI modified: togglePlay must cancel explicit playlist autoplay during the new track's load.
+    const previous = this.pendingPlay
+    const intent = autoplayIndex === undefined ? undefined : { playlistIndex: autoplayIndex }
+    if (intent)
+      this.pendingPlay = intent
+    let succeeded = false
+    try {
+      const completion = command(player)
+      // An out-of-bounds navigation leaves the original playback request in charge.
+      if (intent && this.pendingPlay === intent && player.getPlaylistIndex() !== intent.playlistIndex)
+        this.pendingPlay = previous
+      const outcome = await completion
+      succeeded = true
+      return outcome
+    }
+    finally {
+      if (intent && this.pendingPlay === intent)
+        this.pendingPlay = undefined
+      this.refreshAfterCommand(succeeded)
+    }
+  }
+
+  private readSnapshot(error?: PlayerSnapshot['error'], previousTick?: PlayerSnapshot): PlayerSnapshot {
+    const player = this.requireActive()
     const state = player.getState()
     const source = player.getSource()
+    const playlistIndex = player.getPlaylistIndex()
+    const sourceUrl = source?.url
+    const hasSource = source !== undefined
+    // AI modified: clock and buffer events can reuse settings until the source, track or state changes.
+    const settings = previousTick?.state === state
+      && Object.is(previousTick.playlistIndex, playlistIndex)
+      && previousTick.sourceUrl === sourceUrl
+      && previousTick.hasSource === hasSource
+      ? previousTick
+      : undefined
     const currentTime = player.getCurrentTime()
     const duration = player.getDuration()
-    const hasDuration = Number.isFinite(duration) && duration > 0
+    const hasTimeline = Number.isFinite(duration) && duration > 0 && Number.isFinite(currentTime)
     // AI modified: a later buffered island must not paint over a gap ahead of the playhead.
-    const buffered = player.getBufferedRanges().find(range => range.start <= currentTime && currentTime <= range.end)
+    const buffered = hasTimeline && player.getBufferedRanges().find(range => range.start <= currentTime && currentTime <= range.end)
+    const bufferedProgress = buffered ? Math.max(0, Math.min(1, buffered.end / duration)) : 0
+    const isPaused = player.isPaused()
+    const isSeeking = player.isSeeking()
+    // AI modified: identical ticks can reuse the frozen snapshot. The clock alone misses buffering and seek changes.
+    if (settings && Object.is(settings.currentTime, currentTime) && Object.is(settings.duration, duration)
+      && Object.is(settings.bufferedProgress, bufferedProgress) && settings.isPaused === isPaused && settings.isSeeking === isSeeking) {
+      return settings
+    }
     return {
       state,
-      hasSource: source !== undefined,
-      sourceUrl: source?.url,
-      playlistIndex: player.getPlaylistIndex(),
+      hasSource,
+      sourceUrl,
+      playlistIndex,
       currentTime,
       duration,
-      progress: hasDuration ? Math.min(1, Math.max(0, currentTime / duration)) : 0,
-      bufferedProgress: hasDuration && buffered ? Math.min(1, buffered.end / duration) : 0,
-      isPaused: player.isPaused(),
-      isSeeking: player.isSeeking(),
-      volume: player.getVolume(),
-      isMuted: player.isMuted(),
-      isLooping: player.isLooping(),
-      playbackRate: player.getPlaybackRate(),
-      adaptiveQuality: player.getAdaptiveQualitySelection(),
+      progress: hasTimeline ? Math.min(1, Math.max(0, currentTime / duration)) : 0,
+      bufferedProgress,
+      isPaused,
+      isSeeking,
+      volume: settings?.volume ?? player.getVolume(),
+      isMuted: settings?.isMuted ?? player.isMuted(),
+      isLooping: settings?.isLooping ?? player.isLooping(),
+      playbackRate: settings?.playbackRate ?? player.getPlaybackRate(),
+      adaptiveQuality: settings?.adaptiveQuality ?? player.getAdaptiveQualitySelection(),
       error: state === 'error' ? error : undefined,
     }
   }
 
-  private publish(error?: PlayerSnapshot['error']): void {
-    if (this.isDisposed)
+  private publish(error?: PlayerSnapshot['error'], previousTick?: PlayerSnapshot, allowMissingError = false): void {
+    if (!this.target)
       return
-    const next = this.readSnapshot(error)
-    const keys = Object.keys(next) as Array<keyof PlayerSnapshot>
-    if (keys.every(key => Object.is(this.snapshot[key], next[key])))
+    const previous = this.snapshot
+    const next = this.readSnapshot(error, previousTick)
+    // AI modified: a custom getter may detach us or publish a newer snapshot before this read returns.
+    if (!this.target || this.snapshot !== previous || previous === next)
       return
-    // AI modified: automatic playlist navigation can supersede a still pending play command.
-    if (next.playlistIndex !== this.snapshot.playlistIndex)
+    // AI modified: the tick path already checked every field it can change.
+    if (!previousTick && this.snapshotKeys.every(key => Object.is(previous[key], next[key])))
+      return
+    // AI modified: a refresh inside statechange must also wait for the matching error object.
+    if (next.state === 'error' && previous.state !== 'error' && !error && !allowMissingError) {
+      queueMicrotask(() => {
+        if (this.snapshot === previous)
+          this.publish(undefined, undefined, true)
+      })
+      return
+    }
+    // AI modified: an error subscriber may retry before the failed command reaches its finally block.
+    const hasNewFailure = next.state === 'error' && (previous.state !== 'error' || previous.error !== next.error)
+    if (this.pendingPlay && (hasNewFailure || next.playlistIndex !== this.pendingPlay.playlistIndex))
       this.pendingPlay = undefined
     this.snapshot = Object.freeze(next)
-    for (const notify of [...this.subscribers]) {
+    // AI modified: keep the same dispatch order until a subscription changes, including during delivery.
+    const subscribers = this.dispatchOrder ??= [...this.subscribers.keys()]
+    for (const notify of subscribers) {
       // AI modified: a nested command may have already delivered a newer snapshot to siblings.
       if (this.snapshot !== next)
         break

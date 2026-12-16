@@ -48,6 +48,7 @@ export type {
   AudioPlayerAnalyzerFactory,
   AudioPlayerAnalyzerOptions,
   AudioPlayerOptions,
+  PlaybackDiagnostics,
   PlaybackState,
 } from './player/audio-player-options'
 export type {

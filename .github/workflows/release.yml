@@ -1,4 +1,6 @@
 name: Release package
+# AI modified: distinguish concurrent checks for independent package tags.
+run-name: ${{ inputs.dry_run && 'Verify' || 'Publish' }} ${{ inputs.package }} (${{ inputs.npm_tag }})
 
 on:
   workflow_dispatch:
@@ -8,8 +10,10 @@ on:
         type: choice
         required: true
         options:
+          - media-core
           - gaudio
           - gvideo
+          - gplayer
           - gplayer-vue
       npm_tag:
         description: npm dist-tag to publish with.
@@ -63,7 +67,7 @@ jobs:
           set -euo pipefail
           # AI modified: the dispatch API can supply arbitrary strings, including private workspace names.
           case "$PACKAGE" in
-            gaudio|gvideo|gplayer-vue) ;;
+            media-core|gaudio|gvideo|gplayer|gplayer-vue) ;;
             *) echo "Unsupported release package." >&2; exit 1 ;;
           esac
           package_version=$(node -e '
@@ -73,6 +77,12 @@ jobs:
             console.log(manifest.version)
           ')
           expected_tag="${PACKAGE}@${package_version}"
+
+          # AI modified: keep the first public core and headless controller releases on next.
+          if [[ "$expected_tag" = "gplayer@0.1.0" || "$expected_tag" = "media-core@0.1.0" ]] && [ "$NPM_TAG" != "next" ]; then
+            echo "$expected_tag requires the next dist-tag." >&2
+            exit 1
+          fi
 
           # AI modified: reuse the audio validator with the selected package's own release notes.
           CHANGELOG_PATH="$GITHUB_WORKSPACE/packages/$PACKAGE/CHANGELOG.md" \
@@ -138,6 +148,9 @@ jobs:
       - uses: ./.github/actions/start-audio
       # AI modified: core media regressions run independently of documentation UI tests.
       - run: pnpm exec playwright test --config playwright.video.config.ts
+      # AI modified: the full suite above uses Chromium. Check the same controller contract in both other engines.
+      - run: pnpm exec playwright test --config playwright.video.config.ts --browser=firefox player-controller.spec.ts
+      - run: pnpm exec playwright test --config playwright.video.config.ts --browser=webkit player-controller.spec.ts
       - run: pnpm run test:browser:core
       - run: pnpm run e2e
         env:
@@ -171,6 +184,10 @@ jobs:
           '
         env:
           PACKAGE_VERSION: ${{ steps.release_metadata.outputs.package_version }}
+      # AI modified: test the exact controller archive in isolation and against both packed SDKs.
+      - name: Verify headless controller contracts
+        if: inputs.package == 'gplayer'
+        run: node tooling/verify-gplayer-package.mjs artifacts/guoxk-gplayer-*.tgz
       # AI modified: apply the same budgets to the exact tarball selected for publication.
       - name: Check package size and playback performance
         if: inputs.package == 'gaudio'
@@ -252,7 +269,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ inputs.package == 'gaudio' && '18' || '24' }}
-      # AI modified: keep the audio Node 18 compatibility check and exercise video packages on Node 24.
+      # AI modified: keep the audio Node 18 compatibility check and exercise the other players on Node 24.
       - name: Verify installed package without optional peers
         run: | # zizmor: ignore[adhoc-packages] A clean external consumer must install the packed artifact outside the workspace lockfile.
           set -euo pipefail
@@ -270,8 +287,8 @@ jobs:
             cp "$GITHUB_WORKSPACE/packages/gaudio/scripts/verify-package-consumer.mjs" .
             node verify-package-consumer.mjs
           else
-            cp "$GITHUB_WORKSPACE/tooling/verify-video-consumer.mjs" .
-            node verify-video-consumer.mjs "$PACKAGE"
+            cp "$GITHUB_WORKSPACE/tooling/verify-player-consumer.mjs" .
+            node verify-player-consumer.mjs "$PACKAGE"
           fi
 
   publish:
@@ -361,8 +378,8 @@ jobs:
             cp "$GITHUB_WORKSPACE/packages/gaudio/scripts/verify-package-consumer.mjs" .
             node verify-package-consumer.mjs
           else
-            cp "$GITHUB_WORKSPACE/tooling/verify-video-consumer.mjs" .
-            node verify-video-consumer.mjs "$PACKAGE"
+            cp "$GITHUB_WORKSPACE/tooling/verify-player-consumer.mjs" .
+            node verify-player-consumer.mjs "$PACKAGE"
           fi
         env:
           PACKAGE_VERSION: ${{ needs.verify.outputs.package_version }}

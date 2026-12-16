@@ -26,10 +26,41 @@ type PlaybackEvent = typeof playbackEvents[number]
 type PlaybackState = 'idle' | 'loading' | 'ready' | 'playing' | 'paused' | 'buffering' | 'ended' | 'error'
 type PlaybackError = Error & { readonly code: string }
 
+/** Local timings in milliseconds since the current load began, including automatic retries. */
+export interface PlaybackDiagnostics {
+  /** First ready state, including time spent opening backups. */
+  readonly readyMs: number | undefined
+  /** First confirmed playing state, including any delay before play was requested. */
+  readonly firstPlayMs: number | undefined
+  /** First video loadeddata event, or undefined for audio or until frame data is available. */
+  readonly firstFrameMs: number | undefined
+  /** Waiting intervals after playback began, excluding startup and seeking. */
+  readonly stallCount: number
+  /** Cumulative waiting time, including any ongoing stall. */
+  readonly stallDurationMs: number
+  /** Total number of automatic switches since the load began. */
+  readonly fallbackCount: number
+  /** Latest 16 switches in order, with zero-based candidate indices. */
+  readonly fallbacks: readonly {
+    /** Candidate that failed. */
+    readonly fromIndex: number
+    /** Backup selected next. */
+    readonly toIndex: number
+    /** Elapsed milliseconds when the switch began. */
+    readonly atMs: number
+    /** Failure that triggered this switch. */
+    readonly errorCode: string
+  }[]
+  /** Latest fallback cause or player failure, retained after recovery. */
+  readonly lastErrorCode: string | undefined
+}
+
+/** Read-only view of the attached player. Unknown duration gives zero progress. */
 export interface PlayerSnapshot {
   readonly state: PlaybackState
   readonly hasSource: boolean
   readonly sourceUrl: string | undefined
+  /** Zero-based position or -1 when no playlist entry is selected. */
   readonly playlistIndex: number
   /** Seconds, as reported by the attached player. */
   readonly currentTime: number
@@ -43,13 +74,18 @@ export interface PlayerSnapshot {
   readonly isMuted: boolean
   readonly isLooping: boolean
   readonly playbackRate: number
+  /** Selection policy ('auto' or the current manifest's variant ID), not the rendered quality. */
   readonly adaptiveQuality: string
+  /** Original player error, when available, only while the player is in the error state. */
   readonly error: PlaybackError | undefined
 }
 
 // AI modified: keep source and playlist types specific to the attached player without importing either SDK.
+/** Caller-owned playback contract. Positions and duration use seconds. Event registration returns an unsubscribe callback. */
 export interface PlaybackTarget<Source, Track> {
   getState: () => PlaybackState
+  /** Optional for custom targets and earlier SDKs. */
+  getPlaybackDiagnostics?: () => PlaybackDiagnostics | undefined
   getSource: () => { readonly url?: string } | undefined
   getPlaylistIndex: () => number
   getCurrentTime: () => number

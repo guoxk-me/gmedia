@@ -1,36 +1,33 @@
+import { adaptiveErrorCode, hlsErrorCategory, HlsVariantIds } from '@guoxk/media-core'
 import Hls, { type Fragment, type HlsConfig } from 'hls.js'
 import { MediaElementVideoEngine } from '../../engine/media-element-video-engine'
 import { GVideoError } from '../../errors/errors'
-import type { AdaptivePlaybackInfo, AdaptiveQualitySelection, AdaptiveStreamError, AdaptiveVariant } from '../adaptive-video-types'
+import type { AdaptivePlaybackInfo, AdaptiveQualitySelection, AdaptiveVariant } from '../adaptive-video-types'
 
 /** A native video session with either browser-managed HLS or a session-owned hls.js instance. */
 export class HlsVideoEngine extends MediaElementVideoEngine {
   private playback?: AdaptivePlaybackInfo
   private hls?: Hls
+  private pendingDestroy?: Hls
+  private variantIds = new HlsVariantIds('index')
+  private variants: readonly AdaptiveVariant[] = []
+  private qualitySelection = 'auto'
+  private pendingManualId?: string
 
   constructor(element: HTMLVideoElement, private readonly implementation: 'native' | 'hls.js', private readonly config: Partial<HlsConfig>) {
     super(element)
   }
 
   getActiveAdaptivePlayback(): AdaptivePlaybackInfo | undefined {
-    return this.playback
+    return this.playback && { ...this.playback }
   }
 
   getAdaptiveVariants(): readonly AdaptiveVariant[] {
-    // AI modified: use the SDK's playable level order after codec filtering and bitrate sorting.
-    return this.hls?.levels.map((level, index) => ({
-      id: String(index),
-      bitrate: level.bitrate,
-      width: level.width || undefined,
-      height: level.height || undefined,
-      frameRate: level.frameRate || undefined,
-      codecs: level.codecs || undefined,
-    })) ?? []
+    return this.variants.map(variant => ({ ...variant }))
   }
 
   getAdaptiveQualitySelection(): AdaptiveQualitySelection {
-    const selected = this.hls?.manualLevel ?? -1
-    return selected < 0 ? 'auto' : String(selected)
+    return this.qualitySelection
   }
 
   async setAdaptiveQuality(variantId: AdaptiveQualitySelection): Promise<void> {
@@ -41,25 +38,40 @@ export class HlsVideoEngine extends MediaElementVideoEngine {
     }
     if (variantId === 'auto') {
       hls.loadLevel = -1
+      this.qualitySelection = 'auto'
+      this.pendingManualId = undefined
       return
     }
-    const index = Number(variantId)
-    if (!Number.isInteger(index) || String(index) !== variantId || !hls.levels[index]) {
+    const index = this.variantIds.indexOf(variantId)
+    if (index === undefined) {
       throw new GVideoError('ADAPTIVE_STREAM_ERROR', `Unknown HLS variant ${variantId}`)
     }
     hls.nextLevel = index
+    this.qualitySelection = variantId
+    this.pendingManualId = variantId
+  }
+
+  protected override detachSourceUrl(): void {
+    // AI modified: abort listeners cannot propagate destroy failures to the caller of dispose().
+    this.pendingDestroy ??= this.hls
+    this.hls = undefined
+    this.playback = undefined
+    this.variantIds = new HlsVariantIds('index')
+    this.variants = []
+    this.qualitySelection = 'auto'
+    this.pendingManualId = undefined
+    try {
+      this.pendingDestroy?.destroy()
+      this.pendingDestroy = undefined
+    } finally {
+      super.detachSourceUrl()
+    }
   }
 
   protected override attachSourceUrl(url: string, signal: AbortSignal): void {
     const playback = { protocol: 'hls', implementation: this.implementation } as const
     this.playback = playback
-    signal.addEventListener('abort', () => {
-      this.playback = undefined
-      const client = this.hls
-      this.hls = undefined
-      client?.destroy()
-    }, { once: true })
-    this.events.emit('adaptivechange', playback)
+    this.events.emit('adaptivechange', { ...playback })
     if (signal.aborted) return
     if (this.implementation === 'native') {
       super.attachSourceUrl(url, signal)
@@ -75,37 +87,61 @@ export class HlsVideoEngine extends MediaElementVideoEngine {
     const hls = new Hls(config)
     this.hls = hls
     let previousVariantId: string | undefined
-    hls.on(Hls.Events.MANIFEST_PARSED, () => {
+    let hasManifest = false
+    const refreshManifest = (levels: Hls['levels']) => {
+      // AI modified: use the SDK's filtered order and reapply a manual selection by identity after reordering.
+      const ids = this.variantIds.refresh(levels)
+      this.variants = levels.map((level, index) => ({
+        id: ids[index], bitrate: level.bitrate, width: level.width || undefined,
+        height: level.height || undefined, frameRate: level.frameRate || undefined, codecs: level.codecs || undefined,
+      }))
+      if (this.qualitySelection !== 'auto') {
+        const index = this.variantIds.indexOf(this.qualitySelection)
+        if (index === undefined) {
+          this.qualitySelection = 'auto'
+          this.pendingManualId = undefined
+          hls.loadLevel = -1
+        } else if (hls.manualLevel !== index) {
+          hls.nextLevel = index
+        }
+      }
       if (!signal.aborted) this.events.emit('manifestloaded', { ...playback, url: hls.url ?? url, variants: this.getAdaptiveVariants() })
+    }
+    hls.on(Hls.Events.MANIFEST_PARSED, () => {
+      if (signal.aborted) return
+      hasManifest = true
+      refreshManifest(hls.levels)
+    })
+    hls.on(Hls.Events.LEVELS_UPDATED, (_, { levels }) => {
+      if (hasManifest && !signal.aborted) refreshManifest(levels)
     })
     hls.on(Hls.Events.LEVEL_SWITCHED, (_, { level }) => {
       if (signal.aborted) return
-      const variantId = String(level)
+      const variantId = this.variantIds.idAt(level)
+      if (variantId === undefined) return
+      const isManual = this.pendingManualId === variantId
+      if (isManual) this.pendingManualId = undefined
       const previous = previousVariantId
       previousVariantId = variantId
       this.events.emit('variantchange', {
-        ...playback, variantId, previousVariantId: previous, bitrate: hls.levels[level]?.bitrate,
-        reason: hls.manualLevel === level ? 'manual' : previous === undefined ? 'initial' : 'automatic',
+        ...playback, variantId, previousVariantId: previous, bitrate: this.variants[level]?.bitrate,
+        reason: isManual ? 'manual' : previous === undefined ? 'initial' : 'automatic',
       })
     })
     const segment = (name: 'segmentloadstart' | 'segmentloaded', frag: Fragment): void => {
       if (signal.aborted || frag.type !== 'main') return
-      this.events.emit(name, { ...playback, url: frag.url, variantId: String(frag.level), duration: frag.duration })
+      this.events.emit(name, { ...playback, url: frag.url, variantId: this.variantIds.idAt(frag.level), duration: frag.duration })
     }
     hls.on(Hls.Events.FRAG_LOADING, (_, { frag }) => segment('segmentloadstart', frag))
     hls.on(Hls.Events.FRAG_LOADED, (_, { frag }) => segment('segmentloaded', frag))
     hls.on(Hls.Events.ERROR, (_, error) => {
       if (signal.aborted) return
-      let category: AdaptiveStreamError['category'] = 'other'
-      if (/manifest|levelLoad|levelParsing/i.test(error.details)) category = 'manifest'
-      else if (/frag|keyLoad/i.test(error.details)) category = 'segment'
-      else if (error.type === Hls.ErrorTypes.NETWORK_ERROR) category = 'network'
-      else if (error.type === Hls.ErrorTypes.MEDIA_ERROR) category = 'media'
-      this.events.emit('streamerror', { ...playback, category, isFatal: error.fatal, code: error.details, cause: error })
-      // A streamerror listener can synchronously unload this session before fatal handling.
-      if (error.fatal && !signal.aborted) {
-        const code = category === 'manifest' ? 'MANIFEST_ERROR' : category === 'segment' ? 'SEGMENT_ERROR' : 'ADAPTIVE_STREAM_ERROR'
-        this.failSession(new GVideoError(code, `HLS playback failed: ${error.details}`, error))
+      // AI modified: listeners can edit the vendor cause or release the stream while inspecting it.
+      const { details, fatal } = error
+      const category = hlsErrorCategory(details, error.type, Hls.ErrorTypes)
+      this.events.emit('streamerror', { ...playback, category, isFatal: fatal, code: details, cause: error })
+      if (fatal && !signal.aborted) {
+        this.failSession(new GVideoError(adaptiveErrorCode(category), `HLS playback failed: ${details}`, error))
       }
     })
     hls.attachMedia(element)

@@ -7,12 +7,32 @@
 | [@guoxk/gaudio](GAUDIO.md) | 音频播放、播放列表、音频分析和自适应流 | 原 `gaudio`，已迁移 |
 | [@guoxk/gvideo](docs/gvideo/README.md) | 视频播放、Canvas 绘制、截图和批量缩略图 | 已迁移 |
 | [@guoxk/gplayer-vue](packages/gplayer-vue/README.md) | 自带控件、字幕和样式的 Vue 3 播放器 | 原 `@guoxk/gplayer` 组件，已迁移 |
-| [@guoxk/media-core](packages/media-core) | 事件订阅、协议识别、媒体时间区间和错误码 | 私有工作区包 |
-| [@guoxk/gplayer](packages/gplayer/README.md) | 与框架无关的播放控制、进度和状态订阅 | 私有工作区包 |
+| [@guoxk/media-core](packages/media-core) | 事件订阅、异步操作、协议识别、清晰度标识、备用源恢复条件、时间区间、错误码和系统媒体控件归属 | 公开候选版 `0.1.0`，标签 `next` |
+| [@guoxk/gplayer](packages/gplayer/README.md) | 与框架无关的播放控制、进度和状态订阅 | 首发候选 `0.1.0`，标签 `next` |
 
-`gaudio` 和 `gvideo` 在构建时将 `media-core` 的实现打入各自的产物，使用者无需单独安装。两个库各自保留公开类型、错误类和事件派发策略。
+## 播放器之间如何协作
 
-`gplayer` 接收已有的 `AudioPlayer` 或 `VideoPlayer`，不依赖 Vue。`gplayer-vue` 通过 `gplayer` 控制 `gvideo`，组件保留 `GVideo`、`GPlayer`、插件导出和毫秒时间单位。两个内部实现都随组件打包，应用无需额外安装。历史 npm 版本与本仓库的工作区包名分别管理，使用前请核对版本。
+- `media-core` 处理两端共用的浏览器行为。`gaudio` 和 `gvideo` 分别将这些实现打入产物，两者可以独立安装。音频分析和音轨切换归 `gaudio`，视频帧、字幕和画中画归 `gvideo`。两个库各自保留公开类型、错误类和事件派发策略。
+- 备用源恢复时，`media-core` 判断错误是否允许重试、原进度是否落在备用源的可定位区间。`gaudio` 和 `gvideo` 各自管理候选源、暂停与切源，并在读取时间区间后再次检查用户是否发出了新指令。
+- `gplayer` 通过 [PlaybackTarget](packages/gplayer/src/playback-target.ts) 接收已有的 `AudioPlayer` 或 `VideoPlayer`，提供统一命令和只读快照。它不引入播放引擎。共同行为用两个库的实际构建产物验证，媒体专属操作直接调用原播放器。
+- `gplayer-vue` 通过 `gplayer` 控制 `gvideo`，组件保留 `GVideo`、`GPlayer`、插件导出和毫秒时间单位。两个内部实现都随组件打包，应用无需额外安装。历史 npm 版本与本仓库的工作区包名分别管理，使用前请核对版本。
+
+### 两个播放器的行为差异
+
+| 场景 | `gaudio` | `gvideo` |
+| --- | --- | --- |
+| 默认静音 | 否 | 是 |
+| `next()`、`previous()` 省略 `autoplay` | 沿用播放器配置 | 切换后不自动播放 |
+| 错误类型 | `GAudioError` | `GVideoError` |
+| 释放播放器 | `await audio.dispose()`，保留可读的播放列表 | `video.dispose()`，同步清空播放列表 |
+
+复用同一套控件时，显式传入 `{ autoplay: true }` 或 `{ autoplay: false }`。卸载时先调用 `controls.dispose()`，再由播放器的创建者调用 `await player.dispose()`，这种写法适用于两端。控制器保留最后一次快照，解除订阅后即可释放对播放器的引用。
+
+### 同一页面的系统媒体控件
+
+音视频播放器分别设置 `mediaSession: true` 后，最近确认播放的实例接管系统按键、标题和进度。可调用 `audio.activateMediaSession()` 主动交给音频实例。新建或加载一个未播放的播放器不会抢走已激活实例的控件。接管只改变系统控件的归属，不会暂停其他播放器。
+
+释放当前实例时恢复上一位仍可用的播放器，释放后台实例不会清空前台控件。仅调用 `controls.dispose()` 会解除订阅，播放器仍由调用方释放。两个库需使用包含这套协调逻辑的版本，在同一个页面环境中访问同一个 `navigator.mediaSession`。
 
 ## 本地开发
 
@@ -55,6 +75,7 @@ pnpm lint
 pnpm test
 pnpm coverage
 pnpm build
+pnpm run verify:gplayer
 pnpm exec playwright install chromium firefox webkit
 pnpm test:e2e
 pnpm test:browser:core
@@ -65,7 +86,9 @@ DOCS_E2E_USE_EXISTING_BUILD=true pnpm run e2e
 
 ## 独立发布
 
-三个实现包分别维护自己的版本号和 CHANGELOG。在 GitHub Actions 的 `Release package` 中选择目标包，先在 `main` 上执行模拟发布。正式发布使用形如 `gvideo@0.1.0` 的独立 Git 标签。详见[发布指南](RELEASING.md)。
+`media-core`、`gaudio`、`gvideo`、`gplayer`、`gplayer-vue` 分别维护版本号和 CHANGELOG。`pnpm run verify:gplayer` 在临时目录中检查控制器能否独立安装，再使用两个 SDK 的压缩包验证类型和运行行为。
+
+无头控制器的首个候选版本为 `@guoxk/gplayer@0.1.0`，使用 `next` 标签。旧 Vue 组件用户请先按上方说明迁移组件和样式。在 GitHub Actions 的 `Release package` 中选择目标包，先在 `main` 上执行模拟发布。正式发布使用形如 `gvideo@0.1.0` 的独立 Git 标签。详见[发布指南](RELEASING.md)。
 
 ## 迁移来源
 

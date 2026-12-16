@@ -4,7 +4,7 @@ GAudio is currently pre-release. The public API is typed and documented, but int
 
 ## Install
 
-Use the workspace build until the scoped package is published. Check `npm view @guoxk/gaudio dist-tags` for the `next` tag before running the commands below.
+Use the `next` tag for the preview release. Check available tags with `npm view @guoxk/gaudio dist-tags`.
 
 Install the core package for ordinary browser audio:
 

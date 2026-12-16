@@ -22,6 +22,7 @@ const dashEvents: MediaPlayerEvents = {
   FRAGMENT_LOADING_COMPLETED: 'fragmentLoadingCompleted',
   FRAGMENT_LOADING_STARTED: 'fragmentLoadingStarted',
   MANIFEST_LOADED: 'manifestLoaded',
+  PERIOD_SWITCH_COMPLETED: 'periodSwitchCompleted',
   QUALITY_CHANGE_RENDERED: 'qualityChangeRendered',
   STREAM_INITIALIZED: 'streamInitialized',
   STREAM_UPDATED: 'streamUpdated',
@@ -42,6 +43,7 @@ const dashErrorCodes = {
   MANIFEST_LOADER_PARSING_FAILURE_ERROR_CODE: 10,
   SEGMENT_BASE_LOADER_ERROR_CODE: 15,
   TIME_SYNC_FAILED_ERROR_CODE: 16,
+  TIMED_TEXT_ERROR_ID_PARSE_CODE: 33,
   XLINK_LOADER_LOADING_FAILURE_ERROR_CODE: 12,
 } as const satisfies DashErrorCodes
 
@@ -475,6 +477,7 @@ describe('dashAudioAdapter', () => {
       error: 'manifestError',
       event: { id: 'parse', message: 'stale manifest failure' },
     })
+    replacementDashPlayer.activeStreamId = 'current'
     replacementDashPlayer.representations = [
       { id: 'current', bandwidth: 128_000, codecs: 'mp4a.40.2' } as Representation,
     ]
@@ -1066,6 +1069,12 @@ describe('dashAudioAdapter', () => {
     }])
     expect(segmentStarts.at(-1)).toMatchObject({ variantId: 'auto:1' })
     expect(segmentLoads.at(-1)).toMatchObject({ variantId: 'auto:1' })
+    // AI modified: current dash.js builds can send a representation object instead of representationId.
+    const fragment = { mediaType: 'audio', representation: { id: 'auto:1' }, duration: 4, url: '/other.m4s' }
+    dashPlayer.emit(dashEvents.FRAGMENT_LOADING_STARTED, { request: fragment })
+    dashPlayer.emit(dashEvents.FRAGMENT_LOADING_COMPLETED, { request: fragment })
+    expect(segmentStarts.at(-1)).toMatchObject({ variantId: 'auto:1:0' })
+    expect(segmentLoads.at(-1)).toMatchObject({ variantId: 'auto:1:0' })
 
     await engine.setAdaptiveQuality?.('audio-high')
     dashPlayer.representations = [
@@ -1099,6 +1108,37 @@ describe('dashAudioAdapter', () => {
         },
       },
     })
+  })
+
+  it('follows a preloaded DASH Period only after it becomes active', async () => {
+    const harness = dashHarness({ contentType: 'live' })
+    const engine = await loadDashEngine(harness)
+    const player = harness.dashPlayers[0]
+    const manifest = vi.fn()
+    const rendered = vi.fn()
+    engine.on('manifestloaded', manifest)
+    engine.on('variantchange', rendered)
+    const low = { id: 'low', bandwidth: 64_000 } as Representation
+    const high = { id: 'high', bandwidth: 128_000 } as Representation
+    player.representations = [low, high]
+    player.emit(dashEvents.STREAM_INITIALIZED, { streamInfo: { id: 'stream-1' } })
+    await engine.setAdaptiveQuality?.('high')
+
+    player.emit(dashEvents.STREAM_INITIALIZED, { streamInfo: { id: 'stream-2' } })
+    player.emit(dashEvents.QUALITY_CHANGE_RENDERED, { mediaType: 'audio', streamId: 'stream-2', newRepresentation: high })
+    expect(manifest).toHaveBeenCalledOnce()
+    expect(rendered).not.toHaveBeenCalled()
+
+    player.activeStreamId = 'stream-2'
+    player.representations = [low]
+    player.emit(dashEvents.PERIOD_SWITCH_COMPLETED, { toStreamInfo: { id: 'stream-2' } })
+    expect(engine.getAdaptiveVariants?.()).toMatchObject([{ id: 'low' }])
+    expect(engine.getAdaptiveQualitySelection?.()).toBe('auto')
+    player.emit(dashEvents.PERIOD_SWITCH_COMPLETED, { toStreamInfo: { id: 'stream-2' } })
+    player.emit(dashEvents.QUALITY_CHANGE_RENDERED, { mediaType: 'audio', streamId: 'stream-1', newRepresentation: high })
+    expect(manifest).toHaveBeenCalledTimes(2)
+    expect(rendered).not.toHaveBeenCalled()
+    await engine.dispose()
   })
 
   it('ignores DASH updates before initialization and for an inactive Period', async () => {
@@ -1223,13 +1263,16 @@ describe('dashAudioAdapter', () => {
     expect(errorCodes).toEqual(['MANIFEST_ERROR'])
   })
 
-  // AI modified: failed UTC synchronization and XLink defaults can recover during initialization or later manifest work.
+  // AI modified: optional DASH resources can fail during initialization or playback.
   it.each([
-    ['loading', 'UTC synchronization', dashErrorCodes.TIME_SYNC_FAILED_ERROR_CODE],
-    ['playing', 'UTC synchronization', dashErrorCodes.TIME_SYNC_FAILED_ERROR_CODE],
-    ['loading', 'XLink download', dashErrorCodes.DOWNLOAD_ERROR_ID_XLINK_CODE],
-    ['playing', 'XLink download', dashErrorCodes.DOWNLOAD_ERROR_ID_XLINK_CODE],
-  ] as const)('keeps DASH %s usable after %s fails', async (phase, operation, vendorErrorCode) => {
+    ['loading', 'UTC synchronization', dashErrorCodes.TIME_SYNC_FAILED_ERROR_CODE, 'network'],
+    ['playing', 'UTC synchronization', dashErrorCodes.TIME_SYNC_FAILED_ERROR_CODE, 'network'],
+    ['loading', 'XLink download', dashErrorCodes.DOWNLOAD_ERROR_ID_XLINK_CODE, 'manifest'],
+    ['playing', 'XLink download', dashErrorCodes.DOWNLOAD_ERROR_ID_XLINK_CODE, 'manifest'],
+    ['loading', 'timed text', dashErrorCodes.TIMED_TEXT_ERROR_ID_PARSE_CODE, 'media'],
+    ['playing', 'timed text', dashErrorCodes.TIMED_TEXT_ERROR_ID_PARSE_CODE, 'media'],
+    ['playing', 'legacy captions', 'cc', 'media'],
+  ] as const)('keeps DASH %s usable after %s fails', async (phase, operation, vendorErrorCode, expectedCategory) => {
     const harness = dashHarness({ contentType: 'live' })
     const engine = await harness.adapter.createEngine()
     const streamErrors: AudioEngineEvents['streamerror'][] = []
@@ -1250,12 +1293,9 @@ describe('dashAudioAdapter', () => {
     }
 
     const dashPlayer = harness.dashPlayers[0]
-    const vendorError = {
-      error: {
-        code: vendorErrorCode,
-        message: `${operation} failed`,
-      },
-    }
+    const vendorError = vendorErrorCode === 'cc'
+      ? { error: 'cc', event: { id: 'cc', message: 'Invalid caption', cc: '' } }
+      : { error: { code: vendorErrorCode, message: `${operation} failed` } }
     dashPlayer.emit(dashEvents.ERROR, vendorError)
     if (phase === 'loading') {
       harness.audioElements[0].dispatchEvent(new Event('loadedmetadata'))
@@ -1264,6 +1304,7 @@ describe('dashAudioAdapter', () => {
     try {
       expect(await loadCompletion).toBeUndefined()
       expect(streamErrors).toMatchObject([{
+        category: expectedCategory,
         isFatal: false,
         code: String(vendorErrorCode),
         cause: vendorError,
@@ -1281,6 +1322,7 @@ describe('dashAudioAdapter', () => {
 
   it.each([
     [dashErrorCodes.MANIFEST_LOADER_PARSING_FAILURE_ERROR_CODE, 'manifest', 'MANIFEST_ERROR'],
+    [dashErrorCodes.XLINK_LOADER_LOADING_FAILURE_ERROR_CODE, 'manifest', 'MANIFEST_ERROR'],
     [dashErrorCodes.FRAGMENT_LOADER_LOADING_FAILURE_ERROR_CODE, 'segment', 'SEGMENT_ERROR'],
     // AI modified: unknown structured codes remain terminal media failures at the public boundary.
     [999_999, 'media', 'ADAPTIVE_STREAM_ERROR'],

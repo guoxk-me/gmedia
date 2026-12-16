@@ -20,7 +20,7 @@ export async function captureVideoFrame(
 ): Promise<Blob | string | ImageBitmap> {
   const { output = 'blob', mimeType, quality } = options
   try {
-    if (needsFramePresentation(element)) await waitForFramePresentation(element, signal)
+    if (needsFramePresentation(element)) await waitForFramePresentation(element, 'capture', signal)
     if (signal?.aborted) throw new GVideoError('LOAD_ABORTED', 'The frame source was released')
     if (element.seeking) throw new GVideoError('SEEK_ABORTED', 'A video seek is still in progress')
     // AI modified: snapshot before asynchronous encoding so playback can advance independently.

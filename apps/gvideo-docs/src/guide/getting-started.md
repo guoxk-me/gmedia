@@ -1,15 +1,21 @@
 # 快速开始
 
+## 安装
+
+```bash
+pnpm add @guoxk/gvideo@next
+```
+
 ## 运行本地示例
 
 在仓库根目录运行：
 
 ```bash
 pnpm install --frozen-lockfile
-pnpm example:dev
+pnpm dev:video
 ```
 
-选择本地文件，查看分辨率和时长。拖动时间轴会在 Canvas 上显示目标时间的画面。使用 `pnpm docs:dev` 可在文档中运行[同一个示例](/examples/)。
+选择本地文件，查看分辨率和时长。拖动时间轴会在 Canvas 上显示目标时间的画面。使用 `pnpm dev:video-docs` 可在文档中运行[同一个示例](/examples/)。
 
 ## 在浏览器中加载视频
 

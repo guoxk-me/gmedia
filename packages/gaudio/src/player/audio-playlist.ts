@@ -11,7 +11,7 @@ export interface AudioTrack {
   readonly language?: string
   /** Primary source attempted first when this audio track is selected. */
   readonly source: AudioSourceInput
-  /** Backup sources attempted in order when this audio track cannot load. */
+  /** Backup sources attempted in order if loading fails or playback encounters a fatal source error. */
   readonly fallbackSources?: readonly AudioSourceInput[]
 }
 
@@ -19,7 +19,7 @@ export interface AudioTrack {
 export interface AudioPlaylistTrack {
   /** Primary source attempted first when this track is loaded. */
   readonly source: AudioSourceInput
-  /** Backup sources attempted in order when the primary source cannot load. */
+  /** Backup sources attempted in order if loading fails or playback encounters a fatal source error. */
   readonly fallbackSources?: readonly AudioSourceInput[]
   /** Metadata shown by browser and operating-system media controls. */
   readonly metadata?: AudioMediaSessionMetadata

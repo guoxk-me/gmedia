@@ -10,6 +10,36 @@ function hlsAdapter(engine = new FakeVideoEngine()): VideoEngineAdapter {
 }
 
 describe('VideoEngineRouter', () => {
+  it('retries engine cleanup before making the adapter available again', async () => {
+    const engine = new FakeVideoEngine()
+    const adapter = hlsAdapter(engine)
+    const router = new VideoEngineRouter({ adapters: [adapter] })
+    await router.load(new HttpVideoSource('video.m3u8'))
+    const dispose = vi.spyOn(engine, 'dispose').mockImplementationOnce(() => { throw new Error('busy') })
+    expect(() => router.dispose()).toThrow('busy')
+    expect(() => new VideoEngineRouter({ adapters: [adapter] })).toThrow(TypeError)
+    router.dispose()
+    expect(dispose).toHaveBeenCalledTimes(2)
+    new VideoEngineRouter({ adapters: [adapter] }).dispose()
+  })
+
+  it('releases both engines on a failed switch and retries outstanding work', async () => {
+    const native = new FakeVideoEngine()
+    const hls = new FakeVideoEngine()
+    const detach = vi.fn().mockImplementationOnce(() => { throw new Error('detach') })
+    vi.spyOn(native, 'on').mockReturnValueOnce(detach)
+    const dispose = vi.spyOn(hls, 'dispose').mockImplementationOnce(() => { throw new Error('dispose') })
+    const router = new VideoEngineRouter({ adapters: [hlsAdapter(hls)], mediaEngineFactory: () => native })
+    await router.load(new HttpVideoSource('clip.mp4'))
+    await expect(router.load(new HttpVideoSource('video.m3u8'))).rejects.toThrow('detach')
+    expect(native.disposeCalls).toBe(1)
+    expect(dispose).toHaveBeenCalledOnce()
+    router.dispose()
+    expect(native.disposeCalls).toBe(1)
+    expect(dispose).toHaveBeenCalledTimes(2)
+    expect(detach).toHaveBeenCalledTimes(2)
+  })
+
   it('routes by protocol and carries every preference through an engine switch', async () => {
     const native = new FakeVideoEngine()
     const hls = new FakeVideoEngine()

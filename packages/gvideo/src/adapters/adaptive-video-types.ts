@@ -27,7 +27,7 @@ export interface AdaptivePlaybackInfo {
 
 /** Describes a bitrate variant declared by an adaptive manifest. */
 export interface AdaptiveVariant {
-  /** Vendor-provided identifier for the variant. */
+  /** Source-scoped identifier for setAdaptiveQuality(). Use this ID even when the manifest is reordered. */
   id: string
   /** Declared bitrate in bits per second. */
   bitrate: number
@@ -46,7 +46,7 @@ export interface AdaptiveManifestUpdate extends AdaptivePlaybackInfo {
   variants: readonly AdaptiveVariant[]
 }
 
-/** Reports an initial or automatic adaptive quality selection. */
+/** Reports an initial, automatic or manual adaptive quality selection. */
 export interface AdaptiveVariantUpdate extends AdaptivePlaybackInfo {
   /** Previously selected variant identifier, when known. */
   previousVariantId?: string

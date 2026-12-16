@@ -1,8 +1,18 @@
 {
   "name": "@guoxk/gplayer",
   "type": "module",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.1.0",
+  "description": "Framework-independent audio and video playback controls with immutable state snapshots.",
+  "license": "MIT",
+  "homepage": "https://github.com/guoxk-me/gmedia/tree/main/packages/gplayer#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/guoxk-me/gmedia.git",
+    "directory": "packages/gplayer"
+  },
+  "bugs": {
+    "url": "https://github.com/guoxk-me/gmedia/issues"
+  },
   "sideEffects": false,
   "exports": {
     ".": {
@@ -10,8 +20,16 @@
       "default": "./dist/index.js"
     }
   },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "files": [
-    "dist"
+    "CHANGELOG.md",
+    "LICENSE",
+    "README.md",
+    "dist",
+    "src/index.ts",
+    "src/playback-target.ts",
+    "src/player-controller.ts"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
@@ -27,5 +45,9 @@
     "@types/node": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"
+  },
+  "publishConfig": {
+    "access": "public",
+    "tag": "next"
   }
 }

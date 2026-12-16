@@ -1,8 +1,7 @@
-import type Hls from 'hls.js'
 import type { HlsConfig } from 'hls.js'
 import type { AudioEngineEvents } from '../../engine/audio-engine'
 import type { HlsAdapterConfig } from './hls-audio-adapter'
-import { ErrorDetails, ErrorTypes, Events } from 'hls.js'
+import Hls, { ErrorDetails, ErrorTypes, Events } from 'hls.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AudioPlayer } from '../../player/audio-player'
 import { HttpAudioSource } from '../../source/http-audio-source'
@@ -65,6 +64,8 @@ interface AdapterHarness {
   audioElements: FakeAudioElement[]
   hlsInstances: FakeHls[]
   hlsRuntimeLoadCalls: () => number
+  hasNativeHlsSupport: () => boolean
+  hasHlsRuntimeSupport: () => boolean
 }
 
 function adapterHarness(options: {
@@ -80,6 +81,8 @@ function adapterHarness(options: {
   const audioElements: FakeAudioElement[] = []
   const hlsInstances: FakeHls[] = []
   let hlsRuntimeLoadCalls = 0
+  const hasNativeHlsSupport = vi.fn(() => options.nativeSupport !== undefined && options.nativeSupport !== '')
+  const hasHlsRuntimeSupport = vi.fn(() => options.mediaSourceSupport ?? options.hlsSupport ?? true)
   const adapter = new HlsAudioAdapterImpl({
     playbackStrategy: options.strategy,
     config: options.config,
@@ -105,8 +108,8 @@ function adapterHarness(options: {
         isSupported: () => options.hlsSupport ?? true,
       }
     },
-    hasHlsRuntimeSupport: () => options.mediaSourceSupport ?? options.hlsSupport ?? true,
-    hasNativeHlsSupport: () => options.nativeSupport !== undefined && options.nativeSupport !== '',
+    hasHlsRuntimeSupport,
+    hasNativeHlsSupport,
   })
 
   return {
@@ -114,6 +117,8 @@ function adapterHarness(options: {
     audioElements,
     hlsInstances,
     hlsRuntimeLoadCalls: () => hlsRuntimeLoadCalls,
+    hasNativeHlsSupport,
+    hasHlsRuntimeSupport,
   }
 }
 
@@ -135,6 +140,17 @@ describe('hlsAudioAdapter', () => {
     vi.doUnmock('hls.js')
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
+  })
+
+  it.each(['hls-only', 'hls-first', 'native-only', 'native-first'] as const)('skips unused capability checks with %s', async (strategy) => {
+    const harness = adapterHarness({ strategy, nativeSupport: 'probably' })
+    expect(harness.adapter.isSupported()).toBe(true)
+    const engine = await harness.adapter.createEngine()
+    const prefersNative = strategy.startsWith('native')
+    expect(harness.hasNativeHlsSupport).toHaveBeenCalledTimes(prefersNative ? 2 : 0)
+    expect(harness.hasHlsRuntimeSupport).toHaveBeenCalledTimes(prefersNative ? 0 : 2)
+    expect(harness.hlsRuntimeLoadCalls()).toBe(prefersNative ? 0 : 1)
+    await engine.dispose()
   })
 
   it('retries optional runtime loading after a transient dynamic import failure', async () => {
@@ -349,6 +365,23 @@ describe('hlsAudioAdapter', () => {
       maxLoadTimeMs: 30_000,
       errorRetry: { maxNumRetry: 10 },
     })
+  })
+
+  it('supports live latency in seconds and switching units on later HLS loads', async () => {
+    const seconds = { liveSyncDuration: 4, liveMaxLatencyDuration: 12 }
+    const { adapter } = adapterHarness({ contentType: 'live', config: seconds })
+    const config = adapter.getConfig()
+    expect(config).toMatchObject(seconds)
+    new Hls(config).destroy()
+    await adapter.updateConfig({ liveSyncDurationCount: 2, liveMaxLatencyDurationCount: 6 })
+    expect(adapter.getConfig().liveSyncDuration).toBeUndefined()
+    expect(adapter.getConfig().liveMaxLatencyDuration).toBeUndefined()
+    await adapter.updateConfig({ liveSyncDuration: 5 })
+    expect(adapter.getConfig().liveSyncDurationCount).toBeUndefined()
+    expect(adapter.getConfig().liveMaxLatencyDurationCount).toBeUndefined()
+    await adapter.updateConfig({ backBufferLength: 15 })
+    expect(adapter.getConfig().liveSyncDuration).toBe(5)
+    new Hls(adapter.getConfig()).destroy()
   })
 
   it('isolates HLS preset configuration between adapters', () => {

@@ -37,3 +37,25 @@ export class GAudioError extends Error {
     }
   }
 }
+
+// AI modified: events and system controls report unhandled failures without interrupting sibling callbacks.
+export function reportHostError(error: unknown, message = 'Event listener and error reporter failed'): void {
+  const errorReporter = globalThis.reportError
+  if (errorReporter) {
+    try {
+      errorReporter(error)
+      return
+    }
+    catch (reportingError) {
+      // AI modified: a broken host reporter cannot interrupt the remaining event listeners.
+      queueMicrotask(() => {
+        throw new AggregateError([error, reportingError], message)
+      })
+      return
+    }
+  }
+
+  queueMicrotask(() => {
+    throw error
+  })
+}
