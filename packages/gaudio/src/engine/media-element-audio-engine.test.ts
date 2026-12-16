@@ -929,6 +929,26 @@ describe('mediaElementEngine', () => {
     await engine.dispose()
   })
 
+  it('rejects a rolled-back seek when WebKit dispatches only a late seeking event', async () => {
+    const element = new FakeAudioElement()
+    const engine = new MediaElementAudioEngine(element as unknown as HTMLAudioElement)
+    element.seeking = true
+    const seek = engine.seek(96)
+    element.currentTime = 0
+    element.dispatchEvent(new Event('seeking'))
+    element.seeking = false
+    element.dispatchEvent(new Event('seeking'))
+    await expect(seek).rejects.toMatchObject({ code: 'SOURCE_UNAVAILABLE' })
+
+    element.seeking = true
+    const retry = engine.seek(20)
+    element.seeking = false
+    element.dispatchEvent(new Event('seeking'))
+    engine.stop()
+    await expect(retry).rejects.toMatchObject({ code: 'LOAD_ABORTED' })
+    await engine.dispose()
+  })
+
   it('rejects positive seeks when a sequential response reports zero duration and no seekable range', async () => {
     const element = new FakeAudioElement()
     element.duration = 0

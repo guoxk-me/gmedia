@@ -1276,7 +1276,7 @@ export class MediaElementAudioEngine implements AudioEngine {
 
   async #seekMediaElement(seconds: number, canSeekToKeyframe: boolean): Promise<void> {
     this.cancelActiveSeek()
-    // AI modified: WebKit may report zero duration for sequential audio and never finish a seek clamped to zero.
+    // AI modified: Sequential audio with zero duration cannot satisfy a positive seek by clamping it to zero.
     if (seconds > 0 && this.audioElement.duration === 0 && !this.audioElement.seekable.length)
       throw new GAudioError('SOURCE_UNAVAILABLE', 'Could not reach the requested audio position')
     const targetTime = mediaSeekTarget(this.audioElement, seconds)
@@ -1295,10 +1295,13 @@ export class MediaElementAudioEngine implements AudioEngine {
           // AI modified: a queued completion from the superseded native seek cannot settle its replacement.
           return
         }
+        const isAtTarget = canSeekToKeyframe || reachedMediaTime(this.audioElement.currentTime, targetTime)
+        // AI modified: WebKit can roll back before dispatching seeking and omit seeked. Only settle a confirmed miss here.
+        if (event?.type === 'seeking' && isAtTarget)
+          return
         this.#activeSeekRequest = undefined
         abortController.abort()
-        // AI modified: seeked can land at zero or at the buffered edge on a sequential HTTP response.
-        if (canSeekToKeyframe || reachedMediaTime(this.audioElement.currentTime, targetTime))
+        if (isAtTarget)
           resolve()
         else
           reject(new GAudioError('SOURCE_UNAVAILABLE', 'Could not reach the requested audio position'))
@@ -1318,13 +1321,11 @@ export class MediaElementAudioEngine implements AudioEngine {
       }
 
       try {
-        this.audioElement.addEventListener('seeked', finish, {
-          // AI modified: a stale seeked event may be ignored, so the listener remains until current native completion.
-          signal: abortController.signal,
-        })
-        if (this.#activeSeekRequest !== activeSeekRequest) {
+        for (const event of ['seeked', 'seeking']) {
+          this.audioElement.addEventListener(event, finish, { signal: abortController.signal })
           // AI modified: listener registration reentrancy cannot continue a superseded seek.
-          return
+          if (this.#activeSeekRequest !== activeSeekRequest)
+            return
         }
         this.audioElement.addEventListener('error', fail, {
           // AI modified: ignoring a detached error must keep the current seek's error listener active.
