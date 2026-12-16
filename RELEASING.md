@@ -1,6 +1,12 @@
-# Releasing GAudio
+# Releasing GMedia packages
 
-This is the maintainer runbook for publishing the `@guoxk/gaudio` package and its documentation. The executable source of truth is [`.github/workflows/release.yml`](.github/workflows/release.yml); this document explains the repository and registry state that workflow expects.
+[Release package](.github/workflows/release.yml) handles one package per manual run. Each package owns its version, changelog, npm dist-tags and Git tags. The workflow rejects private packages, including `media-core` and `gplayer`.
+
+| Workflow choice | npm package | Version and release notes | Example annotated tag |
+| --- | --- | --- | --- |
+| gaudio | `@guoxk/gaudio` | [Manifest](packages/gaudio/package.json) · [Changelog](packages/gaudio/CHANGELOG.md) | `gaudio@0.5.2` |
+| gvideo | `@guoxk/gvideo` | [Manifest](packages/gvideo/package.json) · [Changelog](packages/gvideo/CHANGELOG.md) | `gvideo@0.1.0` |
+| gplayer-vue | `@guoxk/gplayer-vue` | [Manifest](packages/gplayer-vue/package.json) · [Changelog](packages/gplayer-vue/CHANGELOG.md) | `gplayer-vue@0.1.0` |
 
 Do not assume any external setting is already configured. Confirm each prerequisite before the first release and after ownership or credential changes.
 
@@ -29,7 +35,7 @@ Create a GitHub environment named `npm`, matching the `environment` value in the
 
 The first publication must bootstrap package ownership with the credential expected by the current workflow:
 
-1. Create a short-lived npm granular access token with **Read and write** permission and **Bypass 2FA** enabled for non-interactive publishing. Limit it to the `@guoxk/gaudio` package or `@guoxk` organization scope npm permits. If an unpublished package cannot be selected, use the narrowest account or organization grant npm allows. Granular tokens can last at most 90 days; choose a much shorter expiry for this bootstrap and revoke the token as soon as trusted publishing is proven.
+1. Create a short-lived npm granular access token with **Read and write** permission and **Bypass 2FA** enabled for non-interactive publishing. Limit it to the selected package or `@guoxk` organization scope npm permits. If an unpublished package cannot be selected, use the narrowest account or organization grant npm allows. Granular tokens can last at most 90 days; choose a much shorter expiry for this bootstrap and revoke the token as soon as trusted publishing is proven.
 2. Store it as the `NPM_TOKEN` secret on the protected `npm` environment, not in source, logs, workflow inputs, or an unprotected repository variable.
 3. Confirm the environment policy applies before the first real release is dispatched.
 
@@ -52,8 +58,8 @@ Make the migration as a reviewed workflow change. Remove the explicit `NPM_TOKEN
 
 1. Start from a clean commit on `main` with required CI checks passing.
 2. Choose a version that has never been published.
-3. Update `packages/gaudio/package.json`.
-4. Keep non-empty pending notes under the first `## [Unreleased]` heading. Do not assign a release date until the release is ready to tag; finalized changelog dates use the real, non-future UTC date recorded for that release. Keep that date unchanged when retrying the same reviewed tag.
+3. Update only the selected manifest. For example, run `pnpm --filter @guoxk/gvideo exec npm version patch --no-git-tag-version --ignore-scripts` from the root, then review the diff.
+4. In that package’s CHANGELOG.md, keep non-empty pending notes under the first `## [Unreleased]` heading. Do not assign a release date until the release is ready to tag; finalized changelog dates use the real, non-future UTC date recorded for that release. Keep that date unchanged when retrying the same reviewed tag.
 5. Update public documentation for any API, compatibility, or migration change.
 6. Run the local release gates:
 
@@ -66,23 +72,25 @@ Make the migration as a reviewed workflow change. Remove the explicit `NPM_TOKEN
    pnpm run coverage
    pnpm run build
    pnpm exec playwright install chromium firefox webkit
+   pnpm exec playwright test --config playwright.video.config.ts
    pnpm run test:browser:core
    pnpm run e2e
    pnpm run benchmark
-   pnpm --filter @guoxk/gaudio run pack:dry-run
+   pnpm --filter @guoxk/gvideo pack --dry-run  # substitute the selected name
    ```
 
-The release workflow checks the [package and playback budgets](CONTRIBUTING.md#package-and-playback-budgets) on the same tarball it passes to the publish job. Review the job summary before approving publication.
+For GAudio the release workflow checks the [package and playback budgets](CONTRIBUTING.md#package-and-playback-budgets) on the same tarball it passes to the publish job. Review the job summary before approving publication.
 
 The package defaults to the `next` dist-tag. Keep `next` for pre-release distribution. Choose `latest` only when the version is intentionally the default install for users; the workflow rejects a SemVer pre-release version published as `latest`.
 
 <!-- AI modified: document the package-owned validation boundary used by npm lifecycle publishing. -->
-The package `prepublishOnly` lifecycle invokes the changelog validator in `--package-publish` mode. That mode always requires a finalized release section matching `packages/gaudio/package.json` and always reads `packages/gaudio/CHANGELOG.md`; it ignores inherited `DRY_RUN`, `PACKAGE_VERSION`, and `CHANGELOG_PATH` values. Those environment overrides remain available only for the explicit release-workflow and validator-test paths.
+The GAudio `prepublishOnly` lifecycle invokes the changelog validator in `--package-publish` mode. That mode always requires a finalized release section matching `packages/gaudio/package.json` and always reads `packages/gaudio/CHANGELOG.md`; it ignores inherited `DRY_RUN`, `PACKAGE_VERSION`, and `CHANGELOG_PATH` values. Those environment overrides remain available only for the explicit release-workflow and validator-test paths.
 
 ## Run the dry run
 
 Open **Actions → Release package → Run workflow** and select:
 
+- `package`: the selected workflow choice from the table
 - Ref: `main`
 - `npm_tag`: the tag intended for the real release
 - `dry_run`: `true`
@@ -91,8 +99,9 @@ The dry run accepts either a first `## [Unreleased]` section or a finalized firs
 
 Package-consumer verification deliberately separates Node.js packaging guarantees from browser playback:
 
-- On Node.js 24, a clean consumer installs the tarball with `hls.js`, `dashjs`, TypeScript 5.8.3, and the current project compiler. It verifies that both optional peers resolve, imports the `@guoxk/gaudio`, `@guoxk/gaudio/lite`, `@guoxk/gaudio/hls`, and `@guoxk/gaudio/dash` ESM and CommonJS entry points, and compiles external `.mts` and `.cts` consumers against the published declarations. TypeScript 5.8 is the supported compiler floor.
-- On Node.js 18, a clean consumer installs the same tarball without optional peers. It verifies the ESM and CommonJS entry points and the stable `ADAPTER_UNAVAILABLE` errors produced when lazy HLS or DASH loading cannot find its peer. Node.js 18 is EOL; this is only a packed-artifact/SSR compatibility floor and is not a recommendation for new secure deployments.
+- For GVideo and GPlayer Vue, a Node.js 24 consumer installs the selected archive without optional peers and exercises ESM and CommonJS, including the thumbnails or CSS entry. The browser suite verifies the bundled demo streams.
+- For GAudio on Node.js 24, a clean consumer installs the tarball with `hls.js`, `dashjs`, TypeScript 5.8.3, and the current project compiler. It verifies that both optional peers resolve, imports the `@guoxk/gaudio`, `@guoxk/gaudio/lite`, `@guoxk/gaudio/hls`, and `@guoxk/gaudio/dash` ESM and CommonJS entry points, and compiles external `.mts` and `.cts` consumers against the published declarations. TypeScript 5.8 is the supported compiler floor.
+- For GAudio on Node.js 18, a clean consumer installs the same tarball without optional peers. It verifies the ESM and CommonJS entry points and the stable `ADAPTER_UNAVAILABLE` errors produced when lazy HLS or DASH loading cannot find its peer. Node.js 18 is EOL; this is only a packed-artifact/SSR compatibility floor and is not a recommendation for new secure deployments.
 - Node.js checks do not emulate a DASH-capable browser or initialize vendor playback engines. Real HLS and DASH playback, including vendor runtime creation, remains covered by the Chromium, Firefox, and WebKit E2E suite.
 
 The dry run does not enter the `npm` environment, read `NPM_TOKEN`, request publish OIDC credentials, or upload to npm.
@@ -103,36 +112,37 @@ Do not create the release tag until this run is green.
 
 Replace the first `## [Unreleased]` heading with the exact package version and the real UTC date recorded for the release, for example `## 0.4.1 - 2026-07-28`. The date may precede a retry, but it cannot be impossible or in the future; do not rewrite it merely because registry publication is rerun later. Commit that change to `main` and rerun the dry run so the exact release commit is green. Real publishing rejects an unreleased, stale, mismatched, or invalid-date first changelog section.
 
-Create an annotated or signed `v<package-version>` tag on that exact reviewed `main` commit and push it without moving or reusing an existing release tag:
+Create an annotated or signed `<package>@<version>` tag on that exact reviewed `main` commit and push it without moving or reusing an existing release tag:
 
 ```bash
-git tag -s v0.4.1 -m "gaudio v0.4.1"
-git push origin v0.4.1
+git tag -s gvideo@0.1.0 -m "Release @guoxk/gvideo 0.1.0"
+git push origin gvideo@0.1.0
 ```
 
 If signed tags are not available, use an annotated tag and retain the same review and protection requirements.
 
 Run **Release package** again with:
 
-- Ref: the new `v<package-version>` tag
+- `package`: the same choice used for the dry run
+- Ref: the new `<package>@<version>` tag
 - `npm_tag`: the value proven by the dry run
 - `dry_run`: `false`
 
-The workflow refuses a tag that does not exactly match the package version, a commit outside `main`, a missing or empty changelog section, an existing npm version, or a pre-release version paired with `latest`. Verification and Node.js 18 package consumption must pass before the protected publish job can start.
+The workflow refuses a tag that does not exactly match the package version, a commit outside `main`, a missing or empty changelog section, an existing npm version, or a pre-release version paired with `latest`. Verification and isolated package consumption must pass before the protected publish job can start.
 
 ## Verify the release
 
 After upload, a separate verification job without the protected npm environment, `NPM_TOKEN`, or OIDC permission waits for registry visibility and installs the exact published version. When it finishes, independently confirm:
 
 ```bash
-npm view @guoxk/gaudio@0.4.1 version dist-tags repository homepage
-npm dist-tag ls @guoxk/gaudio
+npm view @guoxk/gvideo@0.1.0 version dist-tags repository homepage
+npm dist-tag ls @guoxk/gvideo
 ```
 
 Install the published package in a clean consumer project and verify the entry points used by the release:
 
 ```bash
-npm install @guoxk/gaudio@0.4.1
+npm install @guoxk/gvideo@0.1.0
 ```
 
 Also confirm:
@@ -146,7 +156,7 @@ Also confirm:
 
 - **Before npm upload:** fix the cause on `main` and rerun the dry run. If an unpublished tag is wrong, delete it explicitly and recreate it from the reviewed commit; never force-move a release tag. Confirm that no GitHub Release or external consumer references it first.
 - **After npm upload:** the version is immutable. Do not rerun as though it were unpublished, and do not use routine unpublishing as rollback. Publish a corrected patch version with a new changelog entry and tag. Deprecate the bad version with a clear message when users must avoid it.
-- **Wrong dist-tag:** point the intended dist-tag at the verified version before removing the incorrect assignment. Recheck `npm dist-tag ls @guoxk/gaudio`.
+- **Wrong dist-tag:** point the intended dist-tag at the verified version before removing the incorrect assignment. Recheck `npm dist-tag ls @guoxk/gvideo`.
 - **Post-publish verification failure:** first query npm to determine whether the upload succeeded. If it did, repair verification separately or make a forward release; the duplicate-version guard will correctly reject another upload of the same version.
 - **Documentation deployment failure:** repair or enable Pages and rerun the documentation workflow. Do not republish an unchanged npm version only to repair documentation.
 - **Credential exposure:** revoke the npm token immediately, rotate the protected environment secret, inspect workflow logs and package activity, and follow [`SECURITY.md`](SECURITY.md).

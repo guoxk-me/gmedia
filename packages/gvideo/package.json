@@ -9,6 +9,7 @@
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "files": [
+    "CHANGELOG.md",
     "README.md",
     "dist"
   ],
@@ -92,6 +93,7 @@
     "url": "https://github.com/guoxk-me/gmedia/issues"
   },
   "publishConfig": {
-    "access": "public"
+    "access": "public",
+    "tag": "next"
   }
 }

@@ -3,6 +3,14 @@ name: Release package
 on:
   workflow_dispatch:
     inputs:
+      package:
+        description: Workspace package to release independently.
+        type: choice
+        required: true
+        options:
+          - gaudio
+          - gvideo
+          - gplayer-vue
       npm_tag:
         description: npm dist-tag to publish with.
         required: true
@@ -20,8 +28,11 @@ on:
 permissions:
   contents: read
 
+env:
+  PACKAGE: ${{ inputs.package }}
+
 concurrency:
-  group: release-gaudio
+  group: release-${{ inputs.package }}
   cancel-in-progress: false
 
 jobs:
@@ -49,11 +60,23 @@ jobs:
       - name: Validate release metadata
         id: release_metadata
         run: |
-          package_version=$(node -p "require('./packages/gaudio/package.json').version")
-          expected_tag="v${package_version}"
+          set -euo pipefail
+          # AI modified: the dispatch API can supply arbitrary strings, including private workspace names.
+          case "$PACKAGE" in
+            gaudio|gvideo|gplayer-vue) ;;
+            *) echo "Unsupported release package." >&2; exit 1 ;;
+          esac
+          package_version=$(node -e '
+            const manifest = require("./packages/" + process.env.PACKAGE + "/package.json")
+            if (manifest.private || manifest.name !== "@guoxk/" + process.env.PACKAGE || !manifest.version)
+              throw new Error("Invalid release manifest")
+            console.log(manifest.version)
+          ')
+          expected_tag="${PACKAGE}@${package_version}"
 
-          # AI modified: dry runs may inspect truthful unreleased notes, but uploads require a dated first release section.
-          PACKAGE_VERSION="$package_version" DRY_RUN="$DRY_RUN" node packages/gaudio/scripts/validate-release-changelog.mjs
+          # AI modified: reuse the audio validator with the selected package's own release notes.
+          CHANGELOG_PATH="$GITHUB_WORKSPACE/packages/$PACKAGE/CHANGELOG.md" \
+            PACKAGE_VERSION="$package_version" DRY_RUN="$DRY_RUN" node packages/gaudio/scripts/validate-release-changelog.mjs
 
           if [ "$DRY_RUN" = "true" ]; then
             if ! { [ "$GITHUB_REF_TYPE" = "branch" ] && [ "$GITHUB_REF_NAME" = "main" ]; } \
@@ -87,14 +110,14 @@ jobs:
 
           # AI modified: only an explicit registry 404 proves that the version is available to publish.
           npm_view_output=""
-          if npm_view_output=$(npm view "@guoxk/gaudio@${package_version}" version --json 2>&1); then
-            echo "@guoxk/gaudio@${package_version} already exists on npm." >&2
+          if npm_view_output=$(npm view "@guoxk/${PACKAGE}@${package_version}" version --json 2>&1); then
+            echo "@guoxk/${PACKAGE}@${package_version} already exists on npm." >&2
             exit 1
           elif printf '%s\n' "$npm_view_output" | grep -Eq '"code":[[:space:]]*"E404"|npm error code E404'; then
             :
           else
             printf '%s\n' "$npm_view_output" >&2
-            echo "Unable to verify whether @guoxk/gaudio@${package_version} already exists on npm." >&2
+            echo "Unable to verify whether @guoxk/${PACKAGE}@${package_version} already exists on npm." >&2
             exit 1
           fi
 
@@ -114,6 +137,7 @@ jobs:
       - run: pnpm exec playwright install --with-deps chromium firefox webkit
       - uses: ./.github/actions/start-audio
       # AI modified: core media regressions run independently of documentation UI tests.
+      - run: pnpm exec playwright test --config playwright.video.config.ts
       - run: pnpm run test:browser:core
       - run: pnpm run e2e
         env:
@@ -125,30 +149,41 @@ jobs:
         with:
           name: release-playwright
           path: |
+            test-results
             output/playwright/report
             output/playwright/results
             output/playwright/core-report
             output/playwright/core-results
           if-no-files-found: ignore
           retention-days: 7
-      - run: pnpm --filter @guoxk/gaudio run pack:dry-run
+      - run: pnpm --filter "@guoxk/$PACKAGE" pack --dry-run
       # AI modified: publish and compatibility jobs share one immutable package artifact.
       - name: Pack package artifact
         run: |
           set -euo pipefail
           mkdir -p artifacts
-          pnpm --filter @guoxk/gaudio pack --pack-destination "$GITHUB_WORKSPACE/artifacts"
+          pnpm --filter "@guoxk/$PACKAGE" pack --pack-destination "$GITHUB_WORKSPACE/artifacts"
+          # AI modified: ensure the actual tarball has the selected identity before granting publish access.
+          tar -xOf artifacts/*.tgz package/package.json | node -e '
+            const manifest = JSON.parse(require("node:fs").readFileSync(0, "utf8"))
+            if (manifest.name !== "@guoxk/" + process.env.PACKAGE || manifest.version !== process.env.PACKAGE_VERSION || manifest.private)
+              throw new Error("Unexpected packed package")
+          '
+        env:
+          PACKAGE_VERSION: ${{ steps.release_metadata.outputs.package_version }}
       # AI modified: apply the same budgets to the exact tarball selected for publication.
       - name: Check package size and playback performance
+        if: inputs.package == 'gaudio'
         run: node apps/gaudio-docs/scripts/benchmark-package.ts artifacts/guoxk-gaudio-*.tgz
       # AI modified: exercise installed peers and both TypeScript module conditions at the supported compiler floor and current version.
       - name: Verify complete package consumption
+        if: inputs.package == 'gaudio'
         run: | # zizmor: ignore[adhoc-packages] A clean external consumer must install the packed artifact outside the workspace lockfile.
           set -euo pipefail
           consumer_directory=$(mktemp -d)
-          package_archives=("$GITHUB_WORKSPACE"/artifacts/guoxk-gaudio-*.tgz)
+          package_archives=("$GITHUB_WORKSPACE"/artifacts/guoxk-"$PACKAGE"-*.tgz)
           if [ "${#package_archives[@]}" -ne 1 ] || [ ! -f "${package_archives[0]}" ]; then
-            echo "Expected exactly one packed gaudio archive." >&2
+            echo "Expected exactly one packed $PACKAGE archive." >&2
             exit 1
           fi
           package_archive="${package_archives[0]}"
@@ -186,9 +221,9 @@ jobs:
       - name: Verify npm publish tarball
         run: |
           set -euo pipefail
-          package_archives=("$GITHUB_WORKSPACE"/artifacts/guoxk-gaudio-*.tgz)
+          package_archives=("$GITHUB_WORKSPACE"/artifacts/guoxk-"$PACKAGE"-*.tgz)
           if [ "${#package_archives[@]}" -ne 1 ] || [ ! -f "${package_archives[0]}" ]; then
-            echo "Expected exactly one packed gaudio archive." >&2
+            echo "Expected exactly one packed $PACKAGE archive." >&2
             exit 1
           fi
           package_archive="${package_archives[0]}"
@@ -197,12 +232,12 @@ jobs:
           NPM_TAG: ${{ inputs.npm_tag }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: gaudio-package
-          path: artifacts/guoxk-gaudio-*.tgz
+          name: ${{ inputs.package }}-package
+          path: artifacts/guoxk-${{ inputs.package }}-*.tgz
           if-no-files-found: error
 
   node-compatibility:
-    name: Verify Node 18 package consumption
+    name: Verify installed package without optional peers
     runs-on: ubuntu-latest
     needs: verify
     steps:
@@ -212,27 +247,32 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: gaudio-package
+          name: ${{ inputs.package }}-package
           path: artifacts
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 18
-      # AI modified: verify Node 18 against public exports from the packed artifact only.
-      - name: Verify Node 18 package consumption
+          node-version: ${{ inputs.package == 'gaudio' && '18' || '24' }}
+      # AI modified: keep the audio Node 18 compatibility check and exercise video packages on Node 24.
+      - name: Verify installed package without optional peers
         run: | # zizmor: ignore[adhoc-packages] A clean external consumer must install the packed artifact outside the workspace lockfile.
           set -euo pipefail
           consumer_directory=$(mktemp -d)
-          package_archives=("$GITHUB_WORKSPACE"/artifacts/guoxk-gaudio-*.tgz)
+          package_archives=("$GITHUB_WORKSPACE"/artifacts/guoxk-"$PACKAGE"-*.tgz)
           if [ "${#package_archives[@]}" -ne 1 ] || [ ! -f "${package_archives[0]}" ]; then
-            echo "Expected exactly one packed gaudio archive." >&2
+            echo "Expected exactly one packed $PACKAGE archive." >&2
             exit 1
           fi
           package_archive="${package_archives[0]}"
           cd "$consumer_directory"
           npm init --yes
           npm install "$package_archive" --omit=optional --ignore-scripts --no-audit --no-fund
-          cp "$GITHUB_WORKSPACE/packages/gaudio/scripts/verify-package-consumer.mjs" .
-          node verify-package-consumer.mjs
+          if [ "$PACKAGE" = gaudio ]; then
+            cp "$GITHUB_WORKSPACE/packages/gaudio/scripts/verify-package-consumer.mjs" .
+            node verify-package-consumer.mjs
+          else
+            cp "$GITHUB_WORKSPACE/tooling/verify-video-consumer.mjs" .
+            node verify-video-consumer.mjs "$PACKAGE"
+          fi
 
   publish:
     name: Publish package
@@ -249,7 +289,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: gaudio-package
+          name: ${{ inputs.package }}-package
           path: artifacts
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -259,7 +299,7 @@ jobs:
       - name: Validate npm token
         run: |
           if [ -z "$NODE_AUTH_TOKEN" ]; then
-            echo "NPM_TOKEN secret is required to publish gaudio." >&2
+            echo "NPM_TOKEN secret is required to publish $PACKAGE." >&2
             exit 1
           fi
         env:
@@ -268,9 +308,9 @@ jobs:
       - name: Publish package
         run: |
           set -euo pipefail
-          package_archives=("$GITHUB_WORKSPACE"/artifacts/guoxk-gaudio-*.tgz)
+          package_archives=("$GITHUB_WORKSPACE"/artifacts/guoxk-"$PACKAGE"-*.tgz)
           if [ "${#package_archives[@]}" -ne 1 ] || [ ! -f "${package_archives[0]}" ]; then
-            echo "Expected exactly one packed gaudio archive." >&2
+            echo "Expected exactly one packed $PACKAGE archive." >&2
             exit 1
           fi
           package_archive="${package_archives[0]}"
@@ -304,11 +344,11 @@ jobs:
           consumer_directory=$(mktemp -d)
 
           for attempt in {1..12}; do
-            if npm view "@guoxk/gaudio@${package_version}" version >/dev/null 2>&1; then
+            if npm view "@guoxk/${PACKAGE}@${package_version}" version >/dev/null 2>&1; then
               break
             fi
             if [ "$attempt" -eq 12 ]; then
-              echo "@guoxk/gaudio@${package_version} did not become visible on npm." >&2
+              echo "@guoxk/${PACKAGE}@${package_version} did not become visible on npm." >&2
               exit 1
             fi
             sleep 5
@@ -316,8 +356,13 @@ jobs:
 
           cd "$consumer_directory"
           npm init --yes
-          npm install "@guoxk/gaudio@${package_version}" --omit=optional --ignore-scripts --no-audit --no-fund
-          cp "$GITHUB_WORKSPACE/packages/gaudio/scripts/verify-package-consumer.mjs" .
-          node verify-package-consumer.mjs
+          npm install "@guoxk/${PACKAGE}@${package_version}" --omit=optional --ignore-scripts --no-audit --no-fund
+          if [ "$PACKAGE" = gaudio ]; then
+            cp "$GITHUB_WORKSPACE/packages/gaudio/scripts/verify-package-consumer.mjs" .
+            node verify-package-consumer.mjs
+          else
+            cp "$GITHUB_WORKSPACE/tooling/verify-video-consumer.mjs" .
+            node verify-video-consumer.mjs "$PACKAGE"
+          fi
         env:
           PACKAGE_VERSION: ${{ needs.verify.outputs.package_version }}

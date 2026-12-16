@@ -61,6 +61,10 @@ DOCS_E2E_USE_EXISTING_BUILD=true pnpm run e2e
 
 单元测试覆盖音频库、音频文档和视频库。覆盖率门槛沿用音频库配置。后三条命令依次检查视频与 Vue 示例、音频内核和音频文档。发布和部署均由手动工作流控制。
 
+## 独立发布
+
+三个实现包分别维护自己的版本号和 CHANGELOG。在 GitHub Actions 的 `Release package` 中选择目标包，先在 `main` 上执行模拟发布。正式发布使用形如 `gvideo@0.1.0` 的独立 Git 标签。详见[发布指南](RELEASING.md)。
+
 ## 迁移来源
 
 保留 [gaudio](https://github.com/guoxk-me/gaudio/tree/e8386ab49fe9899349db10c1d8329aa67d6aa656)、[gvideo](https://github.com/guoxk-me/gvideo/tree/673d8bd8ae9ea1c870c7b59cb7104b1dc5776220) 和 [gplayer](https://github.com/guoxk-me/gplayer/tree/6e216daf51eb4909ee0e934987953f07a760bf69) 的原始提交历史。视频帧工具的本地改动在迁移时单独提交。
