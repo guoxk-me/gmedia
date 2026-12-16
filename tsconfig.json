@@ -1,0 +1,17 @@
+{
+  "extends": "./tooling/typescript-config/base.json",
+  "compilerOptions": {
+    "types": [
+      "node"
+    ],
+    "lib": [
+      "ES2022",
+      "DOM",
+      "DOM.Iterable"
+    ]
+  },
+  "include": [
+    "playwright.video.config.ts",
+    "tests/e2e/**/*.ts"
+  ]
+}

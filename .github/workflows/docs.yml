@@ -1,10 +1,7 @@
 name: Deploy documentation
 
 on:
-  pull_request:
-  push:
-    branches:
-      - main
+  # AI modified: the new repository has its own deployment credentials and release schedule.
   workflow_dispatch:
 
 permissions:
@@ -45,7 +42,7 @@ jobs:
       - run: pnpm run lint
       - run: pnpm run test
       - run: pnpm run coverage
-      - run: pnpm --filter @gaudio/docs build:ssr
+      - run: pnpm --filter @guoxk/gaudio-docs build:ssr
         env:
           DOCS_BASE: /
           # AI modified: verify canonicals and the sitemap against the same root mount as Vercel.
@@ -58,7 +55,7 @@ jobs:
       - uses: ./.github/actions/start-audio
       # AI modified: core media regressions run independently of documentation UI tests.
       - run: pnpm run test:browser:core
-      - run: pnpm --filter @gaudio/docs e2e
+      - run: pnpm --filter @guoxk/gaudio-docs e2e
         env:
           DOCS_BASE: /
           DOCS_E2E_USE_EXISTING_BUILD: "true"
@@ -116,25 +113,25 @@ jobs:
           --yes
           --environment=${{ github.ref == 'refs/heads/main' && 'production' || 'preview' }}
           --token="$VERCEL_TOKEN"
-          --cwd apps/docs
+          --cwd apps/gaudio-docs
       # AI modified: vercel.json runs the workspace build so local and CI builds share dependency order.
       - name: Build Vercel production artifact
         if: github.ref == 'refs/heads/main'
-        run: pnpm dlx vercel@59.1.4 build --prod --token="$VERCEL_TOKEN" --cwd apps/docs
+        run: pnpm dlx vercel@59.1.4 build --prod --token="$VERCEL_TOKEN" --cwd apps/gaudio-docs
       - name: Build Vercel preview artifact
         if: github.ref != 'refs/heads/main'
-        run: pnpm dlx vercel@59.1.4 build --token="$VERCEL_TOKEN" --cwd apps/docs
+        run: pnpm dlx vercel@59.1.4 build --token="$VERCEL_TOKEN" --cwd apps/gaudio-docs
       - name: Deploy Vercel production artifact
         if: github.ref == 'refs/heads/main'
         id: deploy_production
         run: |
-          deployment_url="$(pnpm dlx vercel@59.1.4 deploy --prebuilt --prod --yes --token="$VERCEL_TOKEN" --cwd apps/docs)"
+          deployment_url="$(pnpm dlx vercel@59.1.4 deploy --prebuilt --prod --yes --token="$VERCEL_TOKEN" --cwd apps/gaudio-docs)"
           echo "deployment_url=$deployment_url" >> "$GITHUB_OUTPUT"
       - name: Deploy Vercel preview artifact
         if: github.ref != 'refs/heads/main'
         id: deploy_preview
         run: |
-          deployment_url="$(pnpm dlx vercel@59.1.4 deploy --prebuilt --yes --token="$VERCEL_TOKEN" --cwd apps/docs)"
+          deployment_url="$(pnpm dlx vercel@59.1.4 deploy --prebuilt --yes --token="$VERCEL_TOKEN" --cwd apps/gaudio-docs)"
           echo "deployment_url=$deployment_url" >> "$GITHUB_OUTPUT"
       - name: Publish deployment summary
         env:
@@ -160,6 +157,6 @@ jobs:
           node-version: 24
       # AI modified: every preview and production deployment must satisfy the public HTTP contract.
       - name: Smoke deployed Vercel origin
-        run: node apps/docs/scripts/smoke-deployed-site.mjs "$DEPLOYED_PAGE_URL"
+        run: node apps/gaudio-docs/scripts/smoke-deployed-site.mjs "$DEPLOYED_PAGE_URL"
         env:
           DEPLOYED_PAGE_URL: ${{ needs.deploy.outputs.deployment_url }}

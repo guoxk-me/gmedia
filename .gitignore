@@ -9,9 +9,23 @@ test-results
 .playwright-cli
 # AI modified: coverage reports are reproducible CI artifacts, not source files.
 **/coverage/
-# AI modified: Nuxt's generated development and deployment artifacts stay reproducible.
-apps/docs/.nuxt
-apps/docs/.output
-apps/docs/.data
-apps/docs/.vercel
-apps/docs/api
+
+# AI modified: keep generated applications and local demo media out of the public workspace.
+.nuxt
+.output
+.data
+.nitro
+.cache
+.vercel
+.vite
+**/.vitepress/cache/
+*.tsbuildinfo
+playwright-report
+apps/gaudio-docs/api
+apps/gplayer-vue-demo/public/video
+apps/gplayer-vue-demo/public/lyric
+.env
+.env.*
+!.env.example
+.DS_Store
+*.log

@@ -87,14 +87,14 @@ jobs:
 
           # AI modified: only an explicit registry 404 proves that the version is available to publish.
           npm_view_output=""
-          if npm_view_output=$(npm view "gaudio@${package_version}" version --json 2>&1); then
-            echo "gaudio@${package_version} already exists on npm." >&2
+          if npm_view_output=$(npm view "@guoxk/gaudio@${package_version}" version --json 2>&1); then
+            echo "@guoxk/gaudio@${package_version} already exists on npm." >&2
             exit 1
           elif printf '%s\n' "$npm_view_output" | grep -Eq '"code":[[:space:]]*"E404"|npm error code E404'; then
             :
           else
             printf '%s\n' "$npm_view_output" >&2
-            echo "Unable to verify whether gaudio@${package_version} already exists on npm." >&2
+            echo "Unable to verify whether @guoxk/gaudio@${package_version} already exists on npm." >&2
             exit 1
           fi
 
@@ -131,22 +131,22 @@ jobs:
             output/playwright/core-results
           if-no-files-found: ignore
           retention-days: 7
-      - run: pnpm --filter gaudio run pack:dry-run
+      - run: pnpm --filter @guoxk/gaudio run pack:dry-run
       # AI modified: publish and compatibility jobs share one immutable package artifact.
       - name: Pack package artifact
         run: |
           set -euo pipefail
           mkdir -p artifacts
-          pnpm --filter gaudio pack --pack-destination "$GITHUB_WORKSPACE/artifacts"
+          pnpm --filter @guoxk/gaudio pack --pack-destination "$GITHUB_WORKSPACE/artifacts"
       # AI modified: apply the same budgets to the exact tarball selected for publication.
       - name: Check package size and playback performance
-        run: node apps/docs/scripts/benchmark-package.ts artifacts/gaudio-*.tgz
+        run: node apps/gaudio-docs/scripts/benchmark-package.ts artifacts/guoxk-gaudio-*.tgz
       # AI modified: exercise installed peers and both TypeScript module conditions at the supported compiler floor and current version.
       - name: Verify complete package consumption
         run: | # zizmor: ignore[adhoc-packages] A clean external consumer must install the packed artifact outside the workspace lockfile.
           set -euo pipefail
           consumer_directory=$(mktemp -d)
-          package_archives=("$GITHUB_WORKSPACE"/artifacts/gaudio-*.tgz)
+          package_archives=("$GITHUB_WORKSPACE"/artifacts/guoxk-gaudio-*.tgz)
           if [ "${#package_archives[@]}" -ne 1 ] || [ ! -f "${package_archives[0]}" ]; then
             echo "Expected exactly one packed gaudio archive." >&2
             exit 1
@@ -186,7 +186,7 @@ jobs:
       - name: Verify npm publish tarball
         run: |
           set -euo pipefail
-          package_archives=("$GITHUB_WORKSPACE"/artifacts/gaudio-*.tgz)
+          package_archives=("$GITHUB_WORKSPACE"/artifacts/guoxk-gaudio-*.tgz)
           if [ "${#package_archives[@]}" -ne 1 ] || [ ! -f "${package_archives[0]}" ]; then
             echo "Expected exactly one packed gaudio archive." >&2
             exit 1
@@ -198,7 +198,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gaudio-package
-          path: artifacts/gaudio-*.tgz
+          path: artifacts/guoxk-gaudio-*.tgz
           if-no-files-found: error
 
   node-compatibility:
@@ -222,7 +222,7 @@ jobs:
         run: | # zizmor: ignore[adhoc-packages] A clean external consumer must install the packed artifact outside the workspace lockfile.
           set -euo pipefail
           consumer_directory=$(mktemp -d)
-          package_archives=("$GITHUB_WORKSPACE"/artifacts/gaudio-*.tgz)
+          package_archives=("$GITHUB_WORKSPACE"/artifacts/guoxk-gaudio-*.tgz)
           if [ "${#package_archives[@]}" -ne 1 ] || [ ! -f "${package_archives[0]}" ]; then
             echo "Expected exactly one packed gaudio archive." >&2
             exit 1
@@ -268,7 +268,7 @@ jobs:
       - name: Publish package
         run: |
           set -euo pipefail
-          package_archives=("$GITHUB_WORKSPACE"/artifacts/gaudio-*.tgz)
+          package_archives=("$GITHUB_WORKSPACE"/artifacts/guoxk-gaudio-*.tgz)
           if [ "${#package_archives[@]}" -ne 1 ] || [ ! -f "${package_archives[0]}" ]; then
             echo "Expected exactly one packed gaudio archive." >&2
             exit 1
@@ -304,11 +304,11 @@ jobs:
           consumer_directory=$(mktemp -d)
 
           for attempt in {1..12}; do
-            if npm view "gaudio@${package_version}" version >/dev/null 2>&1; then
+            if npm view "@guoxk/gaudio@${package_version}" version >/dev/null 2>&1; then
               break
             fi
             if [ "$attempt" -eq 12 ]; then
-              echo "gaudio@${package_version} did not become visible on npm." >&2
+              echo "@guoxk/gaudio@${package_version} did not become visible on npm." >&2
               exit 1
             fi
             sleep 5
@@ -316,7 +316,7 @@ jobs:
 
           cd "$consumer_directory"
           npm init --yes
-          npm install "gaudio@${package_version}" --omit=optional --ignore-scripts --no-audit --no-fund
+          npm install "@guoxk/gaudio@${package_version}" --omit=optional --ignore-scripts --no-audit --no-fund
           cp "$GITHUB_WORKSPACE/packages/gaudio/scripts/verify-package-consumer.mjs" .
           node verify-package-consumer.mjs
         env:

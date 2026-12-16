@@ -45,6 +45,7 @@ jobs:
       - run: pnpm exec playwright install --with-deps chromium firefox webkit
       - uses: ./.github/actions/start-audio
       # AI modified: core media regressions run independently of documentation UI tests.
+      - run: pnpm exec playwright test --config playwright.video.config.ts
       - run: pnpm run test:browser:core
       - run: pnpm run e2e
         env:
@@ -56,28 +57,29 @@ jobs:
         with:
           name: ci-playwright
           path: |
+            test-results
             output/playwright/report
             output/playwright/results
             output/playwright/core-report
             output/playwright/core-results
           if-no-files-found: ignore
           retention-days: 7
-      - run: pnpm --filter gaudio run pack:dry-run
+      - run: pnpm --filter @guoxk/gaudio run pack:dry-run
       # AI modified: downstream compatibility checks consume the same tarball shape that can be published.
       - name: Pack package artifact
         run: |
           set -euo pipefail
           mkdir -p artifacts
-          pnpm --filter gaudio pack --pack-destination "$GITHUB_WORKSPACE/artifacts"
+          pnpm --filter @guoxk/gaudio pack --pack-destination "$GITHUB_WORKSPACE/artifacts"
       # AI modified: benchmark the exact tarball used by the compatibility checks.
       - name: Check package size and playback performance
-        run: node apps/docs/scripts/benchmark-package.ts artifacts/gaudio-*.tgz
+        run: node apps/gaudio-docs/scripts/benchmark-package.ts artifacts/guoxk-gaudio-*.tgz
       # AI modified: exercise installed peers and both TypeScript module conditions at the supported compiler floor and current version.
       - name: Verify complete package consumption
         run: | # zizmor: ignore[adhoc-packages] A clean external consumer must install the packed artifact outside the workspace lockfile.
           set -euo pipefail
           consumer_directory=$(mktemp -d)
-          package_archives=("$GITHUB_WORKSPACE"/artifacts/gaudio-*.tgz)
+          package_archives=("$GITHUB_WORKSPACE"/artifacts/guoxk-gaudio-*.tgz)
           if [ "${#package_archives[@]}" -ne 1 ] || [ ! -f "${package_archives[0]}" ]; then
             echo "Expected exactly one packed gaudio archive." >&2
             exit 1
@@ -116,7 +118,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gaudio-package
-          path: artifacts/gaudio-*.tgz
+          path: artifacts/guoxk-gaudio-*.tgz
           if-no-files-found: error
 
   node-compatibility:
@@ -140,7 +142,7 @@ jobs:
         run: | # zizmor: ignore[adhoc-packages] A clean external consumer must install the packed artifact outside the workspace lockfile.
           set -euo pipefail
           consumer_directory=$(mktemp -d)
-          package_archives=("$GITHUB_WORKSPACE"/artifacts/gaudio-*.tgz)
+          package_archives=("$GITHUB_WORKSPACE"/artifacts/guoxk-gaudio-*.tgz)
           if [ "${#package_archives[@]}" -ne 1 ] || [ ! -f "${package_archives[0]}" ]; then
             echo "Expected exactly one packed gaudio archive." >&2
             exit 1

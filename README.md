@@ -1,135 +1,68 @@
-# GAudio
+# GMedia
 
-A browser-first TypeScript audio streaming library with optional HLS and DASH adapters.
+浏览器音视频工具与 Vue 播放器组件库。使用 pnpm workspace 和 Turborepo 管理，克隆一次即可开发全部项目。
 
-GAudio gives browser audio applications one typed player for native media, playlists, alternate audio tracks, fallback sources, browser Media Session integration, Web Audio analysis, and adaptive playback through optional `hls.js` and `dashjs` adapters.
+| 包 | 用途 | 状态 |
+| --- | --- | --- |
+| [@guoxk/gaudio](GAUDIO.md) | 音频播放、播放列表、音频分析和自适应流 | 原 `gaudio`，已迁移 |
+| [@guoxk/gvideo](docs/gvideo/README.md) | 视频播放、Canvas 绘制、截图和批量缩略图 | 已迁移 |
+| [@guoxk/gplayer-vue](packages/gplayer-vue/README.md) | 自带控件、字幕和样式的 Vue 3 播放器 | 原 `@guoxk/gplayer` 组件，已迁移 |
+| [@guoxk/media-core](packages/media-core) | 预留音视频共享能力 | 私有工作区骨架 |
+| [@guoxk/gplayer](packages/gplayer) | 预留与框架无关的播放器控制层 | 私有工作区骨架 |
 
-The package is currently pre-release. Use the documented API directly, but expect intentional API adjustments before the first official release.
+两个骨架包只提供空入口，不参与当前播放流程。Vue 组件沿用已有实现，保留 `GVideo`、`GPlayer` 和插件导出。历史 npm 版本与本仓库的工作区包名分别管理，使用前请核对版本。
 
-## Capability Map
+## 本地开发
 
-GAudio is designed for product audio surfaces that need more than a bare `<audio>` element:
+使用 Node.js 24（至少 24.11）和 pnpm 10.30.3。在仓库根目录执行以下命令。
 
-| Area | What GAudio provides |
-| --- | --- |
-| Player lifecycle | Typed states, loading, play/pause/stop, exact seek, fast seek, preload, autoplay handling, loop, volume, mute, playback rate, pitch preservation, buffered/seekable/played ranges |
-| Source management | URL strings, explicit source descriptions, reusable `HttpAudioSource`, local `BlobAudioSource`, and custom lazy sources for signed URLs or app-owned cleanup |
-| Playlists | Ordered track playback, automatic next-track continuation, fallback CDN sources, alternate language or companion audio tracks, and time-preserving audio-track selection |
-| Browser integration | Media Session metadata and action handlers for browser, keyboard, headset, and operating-system media controls |
-| Analysis | Player-owned frequency and waveform sampling for visualizers, plus lower-level `AudioAnalyzer` support for custom Web Audio graphs |
-| Adaptive streaming | Optional HLS/DASH routing, audio-focused presets, VOD/long-form/live tuning, manifest and segment events, variant reporting, and protocol-neutral quality selection where vendors support it |
-| Operations | Typed events, stable `GAudioError` codes, teardown through `dispose()`, and tree-shakeable entry points that keep adaptive vendors out of core-only builds |
-
-Use the core package for MP3, AAC, WAV, OGG, local files, podcast-style queues, and system media controls. Add the HLS or DASH subpath only when a source needs adaptive streaming, manifest events, or runtime quality controls.
-
-## Install
-
-The commands below install the version tagged `next` on npm. Check it with `npm view gaudio dist-tags`. For features newer than that version, use the repository’s `gaudio` workspace build.
-
-```bash
-pnpm add gaudio@next
+```sh
+pnpm install --frozen-lockfile
+pnpm dev:player
 ```
 
-Install only the adaptive dependency your application uses:
-
-```bash
-pnpm add gaudio@next hls.js@~1.6.16
-pnpm add gaudio@next dashjs
-```
-
-## Entry Points
-
-| Import | Contents |
+| 命令 | 启动项目 |
 | --- | --- |
-| `gaudio` | `AudioPlayer`, source helpers, analyzer, event emitter, core types, and protocol-neutral adaptive APIs |
-| `gaudio/lite` | `LiteAudioPlayer` for a single browser-supported source |
-| `gaudio/hls` | `createHlsAdapter`, HLS adapter types, and `HlsConfig` |
-| `gaudio/dash` | `createDashAdapter`, `DashSettingsChanges`, DASH adapter types, and dash.js type re-exports |
+| `pnpm dev:audio` | 音频文档与交互示例 |
+| `pnpm dev:video` | 独立视频示例 |
+| `pnpm dev:video-docs` | 视频文档 |
+| `pnpm dev:player` | Vue 播放器 Demo |
+| `pnpm dev:player-docs` | Vue 组件文档 |
 
-The root entry does not import `hls.js` or `dashjs`.
+Vue Demo 默认使用 [8 秒测试流](packages/gvideo-examples/public/streams)。放入旧 Demo 的本地媒体目录 `apps/gplayer-vue-demo/public/video` 和 `public/lyric` 后重启开发服务即可恢复原播放列表。这些目录不纳入版本控制。
 
-## Lightweight playback
+## 迁移现有应用
 
-The published `gaudio@0.4.0` package predates this entry. Use the workspace build or a release that exports `gaudio/lite`.
-
-For a single browser-supported file, create the player on the client, load a URL and start playback from a user gesture.
+在本工作区中用 `workspace:*` 引用库。外部项目可先执行 `pnpm --filter @guoxk/gplayer-vue build` 和 `pnpm --filter @guoxk/gplayer-vue pack`，再安装生成的本地压缩包。其他库同理。
 
 ```ts
-import { LiteAudioPlayer } from 'gaudio/lite'
-
-const player = new LiteAudioPlayer()
-await player.load('/audio/preview.mp3')
-
-const button = document.createElement('button')
-button.textContent = 'Play'
-button.onclick = () => player.play().catch(console.error)
-document.body.append(button)
+import { AudioPlayer } from '@guoxk/gaudio'
+import { VideoPlayer } from '@guoxk/gvideo'
+import { generateThumbnails } from '@guoxk/gvideo/thumbnails'
+import { GVideo } from '@guoxk/gplayer-vue'
+import '@guoxk/gplayer-vue/style.css'
 ```
 
-Call `await player.dispose()` on teardown. Use the root `AudioPlayer` for playlists, Media Session or HLS and DASH adapters.
+音频子入口也加上 `@guoxk/` 前缀。已有 Vue 用户需同时修改组件和样式的导入路径。
 
-## Compatibility
+## 验证
 
-| Surface | Supported environment |
-| --- | --- |
-| `gaudio` and `gaudio/lite` imports | Node.js 18 or newer; playback APIs require browser media globals |
-| `gaudio/hls` | Browser-native HLS or Media Source Extensions with optional `hls.js >=1.6.16 <1.7.0`; SSR import and capability checks are safe |
-| `gaudio/dash` | Media Source Extensions with optional `dashjs ^5.2.0`; dash.js tooling itself declares Node.js 20 or newer |
-| Type declarations | TypeScript 5.8 or newer; verified with TypeScript 5.8.3 and the current project compiler |
-
-Node.js 18 CI intentionally consumes the packed artifact without optional adaptive peers. This is an SSR/package-import compatibility floor only: Node.js 18 is EOL and is not recommended for new secure deployments. Maintained Node.js 24 is the development and release baseline. HLS and DASH playback are browser capabilities and are not advertised as server-side media engines.
-
-`hls.js` 1.7 is currently outside the supported peer range because its published declarations do not pass GAudio's Node16, NodeNext, and Bundler TypeScript consumer matrix.
-
-Browser support is capability-based. CI exercises the current Playwright-bundled Chromium, Firefox, and WebKit desktop engines plus a Pixel 5 Chromium emulation project; this is a tested-current matrix, not a minimum-version or real-device guarantee. Core playback requires `HTMLAudioElement`, and analysis requires Web Audio. HLS requires native HLS or Media Source Extensions compatible with hls.js. DASH requires Media Source Extensions compatible with dash.js and native `globalThis.structuredClone()`. GAudio does not ship browser polyfills.
-
-TypeScript consumers of `gaudio/dash` must use `node16`, `nodenext`, or `bundler` module resolution. Legacy `node10` resolution cannot resolve dash.js's transitive type packages.
-
-`MediaElementAudioEngine` is the only exported class with a supported inheritance contract; subclasses may rely on its public and protected members. Use `AudioPlayer`, `AudioAnalyzer`, and `EventEmitter` directly or through composition rather than subclassing them.
-
-An `HTMLAudioElement` passed directly to `MediaElementAudioEngine` may be empty or use its own `src`, but it must not contain child `<source>` elements. Pass ordered source candidates through `AudioPlayer` source and fallback APIs so browser-native selection cannot reactivate an old resource after engine cleanup.
-
-Playback settings use last-accepted-change precedence. A successful `AudioPlayer` setting call becomes current immediately; later `volumechange` or `ratechange` events from the active native, adaptive, or custom engine become current before listeners are notified. Those current values are applied when playback changes protocol. Settings without an engine event—preload, autoplay, loop, and pitch preservation—change only through the player API.
-
-When multiple players enable Media Session, the most recently confirmed playing player owns system controls. Call `activateMediaSession()` to give a paused player ownership without starting playback. Awaiting owner disposal restores the previous eligible player; if the browser rejects that restoration, repeat `dispose()` to retry the unfinished handoff.
-
-## Quick Start
-
-```ts
-import { AudioPlayer } from 'gaudio'
-
-const player = new AudioPlayer({
-  source: 'https://example.com/audio.mp3',
-  preload: 'auto',
-  mediaSession: true,
-  analyzer: true,
-})
-
-player.on('statechange', state => console.log(state))
-player.on('error', error => console.error(error.code))
-
-await player.load()
-await player.play()
+```sh
+pnpm typecheck
+pnpm lint
+pnpm test
+pnpm coverage
+pnpm build
+pnpm exec playwright install chromium firefox webkit
+pnpm test:e2e
+pnpm test:browser:core
+DOCS_E2E_USE_EXISTING_BUILD=true pnpm run e2e
 ```
 
-## Documentation
+单元测试覆盖音频库、音频文档和视频库。覆盖率门槛沿用音频库配置。后三条命令依次检查视频与 Vue 示例、音频内核和音频文档。发布和部署均由手动工作流控制。
 
-- Package README: [`packages/gaudio/README.md`](packages/gaudio/README.md)
-- Package changelog: [`packages/gaudio/CHANGELOG.md`](packages/gaudio/CHANGELOG.md)
-- English docs: [`apps/docs/index.md`](apps/docs/index.md)
-- Chinese docs: [`apps/docs/zh/index.md`](apps/docs/zh/index.md)
-- Contributing guide: [`CONTRIBUTING.md`](CONTRIBUTING.md)
-- Support policy: [`SUPPORT.md`](SUPPORT.md)
-- Security policy: [`SECURITY.md`](SECURITY.md)
-- Maintainer release runbook: [`RELEASING.md`](RELEASING.md)
+## 迁移来源
 
-## Development
+保留 [gaudio](https://github.com/guoxk-me/gaudio/tree/e8386ab49fe9899349db10c1d8329aa67d6aa656)、[gvideo](https://github.com/guoxk-me/gvideo/tree/673d8bd8ae9ea1c870c7b59cb7104b1dc5776220) 和 [gplayer](https://github.com/guoxk-me/gplayer/tree/6e216daf51eb4909ee0e934987953f07a760bf69) 的原始提交历史。视频帧工具的本地改动在迁移时单独提交。
 
-```bash
-pnpm install
-pnpm run typecheck
-pnpm run lint
-pnpm run test
-pnpm run coverage
-pnpm run build
-```
+[MIT 许可证](LICENSE)

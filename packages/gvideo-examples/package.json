@@ -1,0 +1,27 @@
+{
+  "name": "@guoxk/gvideo-examples",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./AdaptiveVideoDemo.vue": "./src/AdaptiveVideoDemo.vue",
+    "./VideoCanvasDemo.vue": "./src/VideoCanvasDemo.vue"
+  },
+  "scripts": {
+    "typecheck": "vue-tsc --noEmit -p tsconfig.json",
+    "lint": "eslint -c ../../tooling/eslint-config/video.mjs ."
+  },
+  "dependencies": {
+    "@guoxk/gvideo": "workspace:*",
+    "dashjs": "catalog:video",
+    "hls.js": "catalog:video",
+    "vue": "catalog:"
+  },
+  "devDependencies": {
+    "@guoxk/typescript-config": "workspace:*",
+    "@vitejs/plugin-vue": "catalog:",
+    "typescript": "catalog:",
+    "vite": "catalog:",
+    "vue-tsc": "catalog:video"
+  }
+}

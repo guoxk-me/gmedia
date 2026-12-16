@@ -60,7 +60,7 @@ body:
     attributes:
       label: Checks
       options:
-        - label: I reproduced this with the newest gaudio@next release or the current main branch.
+        - label: I reproduced this with the newest @guoxk/gaudio@next release or the current main branch.
           required: true
         - label: I removed private credentials, signed URLs, and media from this report.
           required: true

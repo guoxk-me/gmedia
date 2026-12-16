@@ -6,27 +6,27 @@ GAudio is currently pre-release. Use the documented API directly, but expect int
 
 ## Install
 
-The commands below install the version tagged `next` on npm. Check it with `npm view gaudio dist-tags`. For features newer than that version, use the repository’s `gaudio` workspace build.
+Use the workspace build until the scoped package is published. Check `npm view @guoxk/gaudio dist-tags` for the `next` tag before running the commands below.
 
 ```bash
-pnpm add gaudio@next
+pnpm add @guoxk/gaudio@next
 ```
 
 Install only the adaptive dependency your application uses:
 
 ```bash
-pnpm add gaudio@next hls.js@~1.6.16
-pnpm add gaudio@next dashjs
+pnpm add @guoxk/gaudio@next hls.js@~1.6.16
+pnpm add @guoxk/gaudio@next dashjs
 ```
 
 ## Entry points
 
 | Import | Contents |
 | --- | --- |
-| `gaudio` | `AudioPlayer`, `HttpAudioSource`, `BlobAudioSource`, `AudioAnalyzer`, `EventEmitter`, core types, adaptive event types, `AdaptiveContentType`, `AdaptivePlaybackPreset` |
-| `gaudio/lite` | `LiteAudioPlayer` for a single browser-supported source |
-| `gaudio/hls` | `createHlsAdapter`, HLS adapter types, `HlsConfig` |
-| `gaudio/dash` | `createDashAdapter`, `DashSettingsChanges`, DASH adapter types, dash.js type re-exports |
+| `@guoxk/gaudio` | `AudioPlayer`, `HttpAudioSource`, `BlobAudioSource`, `AudioAnalyzer`, `EventEmitter`, core types, adaptive event types, `AdaptiveContentType`, `AdaptivePlaybackPreset` |
+| `@guoxk/gaudio/lite` | `LiteAudioPlayer` for a single browser-supported source |
+| `@guoxk/gaudio/hls` | `createHlsAdapter`, HLS adapter types, `HlsConfig` |
+| `@guoxk/gaudio/dash` | `createDashAdapter`, `DashSettingsChanges`, DASH adapter types, dash.js type re-exports |
 
 The root entry does not import `hls.js` or `dashjs`.
 
@@ -35,7 +35,7 @@ The root entry does not import `hls.js` or `dashjs`.
 For a single browser-supported file, create the player on the client, load a URL and start playback from a user gesture.
 
 ```ts
-import { LiteAudioPlayer } from 'gaudio/lite'
+import { LiteAudioPlayer } from '@guoxk/gaudio/lite'
 
 const player = new LiteAudioPlayer()
 await player.load('/audio/preview.mp3')
@@ -50,12 +50,12 @@ Call `await player.dispose()` on teardown. Use the root `AudioPlayer` for playli
 
 ## Compatibility
 
-- The built `gaudio`, `gaudio/lite` and `gaudio/hls` entry points support Node.js 18 or newer for SSR imports and package-consumer tooling. Browser playback APIs still require a browser and should be created after client mount.
+- The built `@guoxk/gaudio`, `@guoxk/gaudio/lite` and `@guoxk/gaudio/hls` entry points support Node.js 18 or newer for SSR imports and package-consumer tooling. Browser playback APIs still require a browser and should be created after client mount.
 - `dashjs@5` itself requires Node.js 20 or newer when evaluated in Node.js. This does not change DASH playback support in compatible browsers.
 - Published declarations support TypeScript 5.8 or newer and are verified with TypeScript 5.8.3 plus the current project compiler.
 - `hls.js >=1.6.16 <1.7.0` and `dashjs ^5.2.0` remain optional peers. Install only the peer used by the corresponding subpath import. `hls.js` 1.7 is excluded because its published declarations do not pass the supported TypeScript consumer matrix.
 - Browser support is capability-based. CI exercises the current Playwright-bundled Chromium, Firefox, and WebKit desktop engines plus a Pixel 5 Chromium emulation project; this is a tested-current matrix, not a minimum-version or real-device guarantee. Core playback requires `HTMLAudioElement`, and analysis requires Web Audio. HLS requires native HLS or Media Source Extensions compatible with hls.js. DASH requires Media Source Extensions compatible with dash.js and native `globalThis.structuredClone()`. GAudio does not ship browser polyfills.
-- TypeScript consumers of `gaudio/dash` must use `node16`, `nodenext`, or `bundler` module resolution. Legacy `node10` resolution cannot resolve dash.js's transitive type packages.
+- TypeScript consumers of `@guoxk/gaudio/dash` must use `node16`, `nodenext`, or `bundler` module resolution. Legacy `node10` resolution cannot resolve dash.js's transitive type packages.
 
 Node.js 18 and 20 are end-of-life. Those numbers are artifact compatibility floors, not deployment recommendations; use a maintained Node.js release for SSR applications and tooling. GAudio itself develops and releases on Node.js 24 LTS.
 
@@ -74,7 +74,7 @@ GAudio combines a small high-level player with lower-level escape hatches for au
 | Adaptive audio streaming | `createHlsAdapter()`, `createDashAdapter()`, `AdaptivePlaybackPreset`, `contentType`, manifest events, segment events, variant events, and `setAdaptiveQuality()` |
 | Observability and cleanup | Typed `AudioPlayerEvents`, `once()`, `removeAllListeners()`, `GAudioError` codes, active source inspection, active protocol inspection, and `dispose()` |
 
-Core-only applications can stay on the root `gaudio` import. Adaptive applications opt into `gaudio/hls` or `gaudio/dash` so vendor code and configuration stay out of native-media bundles.
+Core-only applications can stay on the root `@guoxk/gaudio` import. Adaptive applications opt into `@guoxk/gaudio/hls` or `@guoxk/gaudio/dash` so vendor code and configuration stay out of native-media bundles.
 
 ### Class extension policy
 
@@ -100,7 +100,7 @@ Playback settings use last-accepted-change precedence. A successful `AudioPlayer
 ## Quick start
 
 ```ts
-import { AudioPlayer } from 'gaudio'
+import { AudioPlayer } from '@guoxk/gaudio'
 
 const player = new AudioPlayer({
   source: 'https://example.com/audio.mp3',
@@ -237,7 +237,7 @@ Media Session actions do not have a promise caller. GAudio-owned loading or play
 ## Source inputs
 
 ```ts
-import { AudioPlayer, BlobAudioSource, HttpAudioSource } from 'gaudio'
+import { AudioPlayer, BlobAudioSource, HttpAudioSource } from '@guoxk/gaudio'
 
 player.setSource('https://example.com/audio.mp3')
 
@@ -268,9 +268,9 @@ Cleanup is a separate extension boundary. `setSource()`, `setPlaylist()`, `selec
 ## Adaptive playback
 
 ```ts
-import { AdaptivePlaybackPreset, AudioPlayer } from 'gaudio'
-import { createDashAdapter } from 'gaudio/dash'
-import { createHlsAdapter } from 'gaudio/hls'
+import { AdaptivePlaybackPreset, AudioPlayer } from '@guoxk/gaudio'
+import { createDashAdapter } from '@guoxk/gaudio/dash'
+import { createHlsAdapter } from '@guoxk/gaudio/hls'
 
 const hlsAdapter = createHlsAdapter({
   playbackStrategy: 'native-first',
@@ -391,7 +391,7 @@ Built-in player-owned analysis uses `crossOrigin: 'anonymous'` before loading me
 For lower-level Web Audio usage, `AudioAnalyzer` reads frequency and waveform byte samples from an `AudioNode`:
 
 ```ts
-import { AudioAnalyzer } from 'gaudio'
+import { AudioAnalyzer } from '@guoxk/gaudio'
 
 const audioContext = new AudioContext()
 const oscillator = audioContext.createOscillator()
@@ -407,10 +407,10 @@ oscillator.stop()
 await audioContext.close()
 ```
 
-Read the [English guides](https://github.com/guoxk-me/gaudio/tree/main/apps/docs/guide) or [中文指南](https://github.com/guoxk-me/gaudio/tree/main/apps/docs/zh/guide). The [repository](https://github.com/guoxk-me/gaudio#readme) includes interactive examples with adaptive quality controls and a canvas spectrum visualizer.
+Read the [English guides](https://github.com/guoxk-me/gmedia/tree/main/apps/gaudio-docs/guide) or [中文指南](https://github.com/guoxk-me/gmedia/tree/main/apps/gaudio-docs/zh/guide). The [repository](https://github.com/guoxk-me/gmedia#readme) includes interactive examples with adaptive quality controls and a canvas spectrum visualizer.
 
 ## Support and security
 
-Use the [support guide](https://github.com/guoxk-me/gaudio/blob/main/SUPPORT.md) for usage questions, reproducible defects, and the information to include in an issue.
+Use the [support guide](https://github.com/guoxk-me/gmedia/blob/main/SUPPORT.md) for usage questions, reproducible defects, and the information to include in an issue.
 
-Report undisclosed vulnerabilities through [GitHub private vulnerability reporting](https://github.com/guoxk-me/gaudio/security/advisories/new) and follow the [security policy](https://github.com/guoxk-me/gaudio/security/policy). Do not disclose a vulnerability in a public issue.
+Report undisclosed vulnerabilities through [GitHub private vulnerability reporting](https://github.com/guoxk-me/gmedia/security/advisories/new) and follow the [security policy](https://github.com/guoxk-me/gmedia/security/policy). Do not disclose a vulnerability in a public issue.

@@ -22,7 +22,7 @@ npx vitest src/path/to/file.test.ts   # Run a single test file
 pnpm run typecheck      # tsc --noEmit
 pnpm run build          # tsdown
 
-# In apps/docs:
+# In apps/gaudio-docs:
 pnpm run test           # vitest run (excludes e2e and generated Nuxt output)
 pnpm run e2e            # playwright test
 pnpm run api            # typedoc (generates API reference markdown)
@@ -30,7 +30,7 @@ pnpm run api            # typedoc (generates API reference markdown)
 
 ## Architecture
 
-GAudio is a browser-first TypeScript audio streaming library (`packages/gaudio`), with a Nuxt documentation site (`apps/docs`). The monorepo uses pnpm workspaces + Turborepo.
+GAudio is a browser-first TypeScript audio streaming library (`packages/gaudio`), with a Nuxt documentation site (`apps/gaudio-docs`). The monorepo uses pnpm workspaces + Turborepo.
 
 ### Engine Layer (strategy pattern)
 
@@ -44,7 +44,7 @@ GAudio is a browser-first TypeScript audio streaming library (`packages/gaudio`)
 
 ### Adapter Pattern (HLS/DASH)
 
-Adaptive streaming uses `AudioEngineAdapter` — each adapter owns exactly one engine (enforced via `WeakMap`). Adapters are created via `createHlsAdapter()` / `createDashAdapter()` factory functions, exported from `gaudio/hls` and `gaudio/dash` subpath exports.
+Adaptive streaming uses `AudioEngineAdapter` — each adapter owns exactly one engine (enforced via `WeakMap`). Adapters are created via `createHlsAdapter()` / `createDashAdapter()` factory functions, exported from `@guoxk/gaudio/hls` and `@guoxk/gaudio/dash` subpath exports.
 
 Three playback presets (`FastStart`, `Balanced`, `Stable`) combine with content types (`vod`, `long-form`, `live`) to produce engine-specific configuration via `settingsWithChanges()` deep merging.
 
@@ -59,8 +59,8 @@ Three playback presets (`FastStart`, `Balanced`, `Stable`) combine with content 
 ### Package Entry Points
 
 - **`gaudio`** — `AudioPlayer`, `AudioAnalyzer`, `EventEmitter`, base engine, source types, error types
-- **`gaudio/hls`** — `createHlsAdapter()`, HLS-specific types, re-exports `HlsConfig` from hls.js
-- **`gaudio/dash`** — `createDashAdapter()`, DASH-specific types, re-exports `MediaPlayerClass` from dashjs
+- **`@guoxk/gaudio/hls`** — `createHlsAdapter()`, HLS-specific types, re-exports `HlsConfig` from hls.js
+- **`@guoxk/gaudio/dash`** — `createDashAdapter()`, DASH-specific types, re-exports `MediaPlayerClass` from dashjs
 
 HLS and DASH are optional peer dependencies. Build produces ESM (`.js`), CJS (`.cjs`), and standalone `.d.ts` declarations via `tsdown`.
 

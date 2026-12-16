@@ -1,0 +1,9 @@
+--- a/dist/chunks/module-main.mjs
++++ b/dist/chunks/module-main.mjs
+@@ -14,5 +14,5 @@
+ import { parse as parse$1, stringify } from 'structured-clone-es';
+ import { startSubprocess } from '@nuxt/devtools-kit';
+-import Git from 'simple-git';
++import { simpleGit as Git } from 'simple-git';
+ import { glob } from 'tinyglobby';
+ import { imageMeta } from 'image-meta';

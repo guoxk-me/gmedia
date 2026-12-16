@@ -1,6 +1,6 @@
 # Contributing
 
-GAudio development and release automation require Node.js 24.11.0 or newer within the maintained Node.js 24 release line, as enforced by the root `engines` field. It uses pnpm 10.28.0 from the root `packageManager` field. Node.js 18 is EOL and is verified only as a packed-artifact/SSR compatibility floor; do not use it for new secure deployments.
+GMedia development and release automation require Node.js 24.11.0 or newer within the maintained Node.js 24 release line, as enforced by the root `engines` field. It uses pnpm 10.30.3 from the root `packageManager` field. Node.js 18 is EOL and is verified only as a packed-artifact/SSR compatibility floor; do not use it for new secure deployments.
 
 ## Setup
 
@@ -23,21 +23,22 @@ pnpm run lint
 pnpm run test
 pnpm run coverage
 pnpm run build
+pnpm exec playwright test --config playwright.video.config.ts
 pnpm run test:browser:core
 DOCS_E2E_USE_EXISTING_BUILD=true pnpm run e2e
 pnpm run benchmark
-pnpm --filter gaudio run pack:dry-run
+pnpm --filter @guoxk/gaudio run pack:dry-run
 ```
 
 The core browser suite exercises the library directly in Chromium, Firefox and WebKit. The E2E command previews the documentation artifact produced by `pnpm run build`. If another process owns the default preview port `4173`, choose an unused loopback port, for example `DOCS_E2E_USE_EXISTING_BUILD=true DOCS_PREVIEW_PORT=4174 pnpm run e2e`. Local runs do not retry failed browser tests. Failure traces and the HTML report are written below `output/playwright/`. CI retries once and uploads the same diagnostics.
 
-Keep changes focused, add regression tests for behavior changes, and update English and Chinese documentation together when a public contract changes. Do not commit generated `dist`, `apps/docs/api`, coverage, or test-result directories. The checked-in `apps/docs/zh/api` files are source route loaders for the Chinese API mirror, not generated output.
+Keep changes focused, add regression tests for behavior changes, and update English and Chinese documentation together when a public contract changes. Do not commit generated `dist`, `apps/gaudio-docs/api`, coverage, or test-result directories.
 
 ## Package and playback budgets
 
-`pnpm run benchmark` builds and packs GAudio, bundles three isolated Vite consumers and plays local fixtures in Chromium and WebKit. To check an existing tarball, run `node apps/docs/scripts/benchmark-package.ts path/to/gaudio.tgz`. CI and release jobs use this form and write the measurements to the GitHub Actions job summary.
+`pnpm run benchmark` builds and packs GAudio, bundles three isolated Vite consumers and plays local fixtures in Chromium and WebKit. To check an existing tarball, run `node apps/gaudio-docs/scripts/benchmark-package.ts path/to/guoxk-gaudio-0.5.1.tgz`. CI and release jobs use this form and write the measurements to the GitHub Actions job summary.
 
-The tarball must fit in 250,000 bytes and retain declaration maps. Release builds omit JavaScript maps and their references. Use `pnpm --filter gaudio dev` for runtime source maps while debugging.
+The tarball must fit in 250,000 bytes and retain declaration maps. Release builds omit JavaScript maps and their references. Use `pnpm --filter @guoxk/gaudio dev` for runtime source maps while debugging.
 
 The benchmark totals the gzip size of the unique JavaScript chunks requested through playback startup. Lite MP3 has a 10,000-byte budget and core MP3 has a 16,000-byte budget. Both are bundled before installing the optional runtime links. With both adapters registered, MP3 has 26,000 bytes, HLS has 195,000 and DASH has 285,000. MP3 must load neither optional runtime. Each stream must load only its own runtime.
 

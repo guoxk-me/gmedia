@@ -3,11 +3,11 @@ import antfu from '@antfu/eslint-config'
 export default antfu({
   ignores: [
     '.turbo/**',
-    'apps/docs/.nuxt/**',
-    'apps/docs/.output/**',
-    'apps/docs/api/**',
+    'apps/gaudio-docs/.nuxt/**',
+    'apps/gaudio-docs/.output/**',
+    'apps/gaudio-docs/api/**',
     // AI modified: HLS transport-stream fixtures use .ts as media files, not TypeScript source.
-    'apps/docs/public/audio/**',
+    'apps/gaudio-docs/public/audio/**',
     'dist/**',
     'packages/*/dist/**',
     'project/plans/**',

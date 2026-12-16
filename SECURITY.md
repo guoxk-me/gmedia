@@ -6,7 +6,7 @@ GAudio is currently pre-release. Before the first registry release, security fix
 
 ## Reporting a vulnerability
 
-Use [GitHub private vulnerability reporting](https://github.com/guoxk-me/gaudio/security/advisories/new). Do not open a public issue for an undisclosed vulnerability. Repository maintainers must keep private vulnerability reporting enabled so this channel remains available.
+Use [GitHub private vulnerability reporting](https://github.com/guoxk-me/gmedia/security/advisories/new). Do not open a public issue for an undisclosed vulnerability. Repository maintainers must keep private vulnerability reporting enabled so this channel remains available.
 
 Include the affected version or commit, impact, reproduction steps, and any suggested mitigation. Maintainers will acknowledge a report within seven days and coordinate disclosure after a fix is available.
 

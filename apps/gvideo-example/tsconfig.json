@@ -1,0 +1,5 @@
+{
+  "extends": "@guoxk/typescript-config/vue-app",
+  "include": ["src/**/*.ts", "src/**/*.vue"],
+  "exclude": ["dist", "node_modules"]
+}

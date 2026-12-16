@@ -1,0 +1,7 @@
+{
+  "extends": "./.nuxt/tsconfig.json",
+  "compilerOptions": {
+    "baseUrl": "."
+  },
+  "files": [".nuxt/types/modules.d.ts"]
+}

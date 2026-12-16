@@ -2,32 +2,93 @@
   "$schema": "https://turborepo.dev/schema.json",
   "tasks": {
     "build": {
-      "dependsOn": ["^build"],
-      "env": ["DOCS_BASE", "DOCS_SITE_URL", "GITHUB_SHA"],
-      "outputs": ["dist/**", ".output/**", "api/**"]
+      "dependsOn": [
+        "^build"
+      ],
+      "env": [
+        "DOCS_BASE",
+        "DOCS_SITE_URL",
+        "GITHUB_SHA"
+      ],
+      "outputs": [
+        "dist/**",
+        ".output/**",
+        "api/**",
+        "src/.vitepress/dist/**",
+        ".vitepress/dist/**"
+      ]
     },
     "coverage": {
-      "dependsOn": ["^build"],
-      "outputs": ["coverage/**"]
+      "dependsOn": [
+        "^build"
+      ],
+      "outputs": [
+        "coverage/**"
+      ]
     },
     "dev": {
       "cache": false,
-      "passThroughEnv": ["DOCS_BASE", "DOCS_SITE_URL"],
-      "persistent": true
+      "passThroughEnv": [
+        "DOCS_BASE",
+        "DOCS_SITE_URL"
+      ],
+      "persistent": true,
+      "dependsOn": [
+        "^build"
+      ]
     },
     "e2e": {
       "cache": false,
-      "dependsOn": ["build"],
-      "passThroughEnv": ["CI", "DOCS_BASE", "DOCS_E2E_USE_EXISTING_BUILD", "DOCS_PREVIEW_PORT"]
+      "dependsOn": [
+        "build"
+      ],
+      "passThroughEnv": [
+        "CI",
+        "DOCS_BASE",
+        "DOCS_E2E_USE_EXISTING_BUILD",
+        "DOCS_PREVIEW_PORT"
+      ]
     },
     "lint": {
-      "dependsOn": ["^lint"]
+      "dependsOn": [
+        "^lint"
+      ]
     },
     "test": {
-      "dependsOn": ["^build"]
+      "dependsOn": [
+        "^build"
+      ]
     },
     "typecheck": {
-      "dependsOn": ["^build"]
+      "dependsOn": [
+        "^build"
+      ]
+    },
+    "@guoxk/gplayer-vue-demo#build": {
+      "dependsOn": ["^build"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/packages/gvideo-examples/public/streams/**"],
+      "outputs": [".output/**"]
+    },
+    "@guoxk/gaudio-docs#test": {
+      "dependsOn": ["^build"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/*.md", "$TURBO_ROOT$/project/**", "$TURBO_ROOT$/.github/workflows/**", "$TURBO_ROOT$/playwright.config.ts"]
+    },
+    "@guoxk/gvideo#test": {
+      "dependsOn": [
+        "build"
+      ]
+    },
+    "@guoxk/gvideo#dev": {
+      "dependsOn": [
+        "build"
+      ],
+      "cache": false,
+      "persistent": true
     }
-  }
+  },
+  "globalDependencies": [
+    "eslint.config.mjs",
+    "tooling/eslint-config/*.mjs",
+    "tooling/typescript-config/*.json"
+  ]
 }

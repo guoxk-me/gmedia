@@ -1,11 +1,11 @@
 import { resolve } from 'node:path'
 import process from 'node:process'
 import { defineConfig, devices } from '@playwright/test'
-import { docsRoute } from './apps/docs/lib/docs-base.ts'
+import { docsRoute } from './apps/gaudio-docs/lib/docs-base.ts'
 
 // AI modified: ESM loading keeps shared docs helpers out of Playwright's incompatible CommonJS cache path.
 const workspaceRoot = import.meta.dirname
-const docsRoot = resolve(workspaceRoot, 'apps/docs')
+const docsRoot = resolve(workspaceRoot, 'apps/gaudio-docs')
 const isContinuousIntegration = process.env.CI === 'true'
 // AI modified: allow isolated E2E ports when another local preview already owns the default.
 const docsPreviewPort = Number(process.env.DOCS_PREVIEW_PORT ?? '4173')
@@ -22,7 +22,7 @@ const docsPreviewCommand = shouldUseExistingDocsBuild
   : `pnpm run build && ${vitePreviewCommand}`
 
 export default defineConfig({
-  testDir: './apps/docs/e2e',
+  testDir: './apps/gaudio-docs/e2e',
   forbidOnly: isContinuousIntegration,
   retries: isContinuousIntegration ? 1 : 0,
   reporter: [

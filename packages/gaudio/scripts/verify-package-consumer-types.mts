@@ -3,13 +3,13 @@ import type {
   AudioEngineLoadOptions,
   AudioPlayerOptions,
   AudioSourceDescription,
-} from 'gaudio'
-import type { DashAdapterOptions, DashSettingsChanges } from 'gaudio/dash'
-import type { HlsAdapterOptions } from 'gaudio/hls'
-import { AudioPlayer, BlobAudioSource, MediaElementAudioEngine } from 'gaudio'
-import { createDashAdapter } from 'gaudio/dash'
-import { createHlsAdapter } from 'gaudio/hls'
-import { LiteAudioPlayer } from 'gaudio/lite'
+} from '@guoxk/gaudio'
+import type { DashAdapterOptions, DashSettingsChanges } from '@guoxk/gaudio/dash'
+import type { HlsAdapterOptions } from '@guoxk/gaudio/hls'
+import { AudioPlayer, BlobAudioSource, MediaElementAudioEngine } from '@guoxk/gaudio'
+import { createDashAdapter } from '@guoxk/gaudio/dash'
+import { createHlsAdapter } from '@guoxk/gaudio/hls'
+import { LiteAudioPlayer } from '@guoxk/gaudio/lite'
 
 const source: AudioSourceDescription = {
   protocol: 'media',

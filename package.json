@@ -1,32 +1,45 @@
 {
-  "name": "gaudio-workspace",
+  "name": "gmedia",
   "private": true,
   "type": "module",
   "engines": {
     "node": ">=24.11.0 <25"
   },
-  "packageManager": "pnpm@10.28.0",
+  "packageManager": "pnpm@10.30.3",
   "scripts": {
-    "benchmark": "pnpm --filter gaudio run build && node apps/docs/scripts/benchmark-package.ts",
+    "benchmark": "pnpm --filter @guoxk/gaudio run build && node apps/gaudio-docs/scripts/benchmark-package.ts",
     "build": "turbo run build",
     "coverage": "turbo run coverage",
     "dev": "turbo run dev",
-    "docs:build": "turbo run build --filter=@gaudio/docs",
-    "docs:dev": "turbo run dev --filter=@gaudio/docs...",
-    "e2e": "turbo run e2e --filter=@gaudio/docs",
-    "lint": "pnpm run lint:workspace && eslint --no-ignore eslint.config.mjs playwright.config.ts",
+    "docs:build": "turbo run build --filter=@guoxk/gaudio-docs",
+    "docs:dev": "turbo run dev --filter=@guoxk/gaudio-docs...",
+    "e2e": "turbo run e2e --filter=@guoxk/gaudio-docs",
+    "lint": "pnpm run lint:workspace && eslint --no-ignore eslint.config.mjs playwright.config.ts && eslint -c tooling/eslint-config/video.mjs tests playwright.video.config.ts",
     "lint:workspace": "turbo run lint",
     "test": "turbo run test",
-    "test:browser:core": "pnpm --filter gaudio run build && playwright test --config packages/gaudio/playwright.config.ts",
-    "typecheck": "turbo run typecheck"
+    "test:browser:core": "pnpm --filter @guoxk/gaudio run build && playwright test --config packages/gaudio/playwright.config.ts",
+    "typecheck": "turbo run typecheck && tsc --noEmit -p tsconfig.json",
+    "test:e2e": "pnpm run build && playwright test --config playwright.video.config.ts",
+    "dev:audio": "turbo run dev --filter=@guoxk/gaudio-docs",
+    "dev:video": "turbo run dev --filter=@guoxk/gvideo-example",
+    "dev:player": "turbo run dev --filter=@guoxk/gplayer-vue-demo",
+    "dev:video-docs": "turbo run dev --filter=@guoxk/gvideo-docs",
+    "dev:player-docs": "turbo run dev --filter=@guoxk/gplayer-vue-docs"
   },
   "devDependencies": {
-    "@antfu/eslint-config": "^9.5.1",
-    "@axe-core/playwright": "^4.14.1",
-    "@playwright/test": "^1.66.0",
-    "@types/node": "^24.19.5",
-    "@vitest/coverage-v8": "4.1.12",
-    "eslint": "^10.17.0",
-    "turbo": "^2.11.14"
+    "@antfu/eslint-config": "catalog:",
+    "@axe-core/playwright": "catalog:",
+    "@eslint/js": "catalog:",
+    "@playwright/test": "catalog:",
+    "@types/node": "catalog:",
+    "@vitest/coverage-v8": "catalog:",
+    "eslint": "catalog:",
+    "eslint-plugin-format": "catalog:",
+    "eslint-plugin-vue": "catalog:",
+    "globals": "catalog:",
+    "turbo": "catalog:",
+    "typescript": "catalog:",
+    "typescript-eslint": "catalog:",
+    "vue-eslint-parser": "catalog:"
   }
 }
