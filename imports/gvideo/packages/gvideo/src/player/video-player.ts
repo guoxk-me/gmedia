@@ -2,6 +2,8 @@ import type { AdaptivePlaybackInfo, AdaptiveQualitySelection, AdaptiveVariant } 
 import type { VideoEngine, VideoEngineEvents } from '../engine/video-engine'
 import type { PreloadMode, TimeRange, VideoFormatSupport, VideoMetadata } from '../engine/video-engine-types'
 import type { VideoFrameDrawOptions, VideoFrameDrawResult } from '../rendering/video-frame-renderer'
+import { captureVideoFrame, type FrameCaptureOptions } from '../rendering/frame-capture'
+import { observeVideoFrames, type FrameObserverOptions, type VideoFrameObservation } from '../rendering/frame-observer'
 import type { VideoSource, VideoSourceInput } from '../source/video-source'
 import type { VideoPlayerEvents } from './video-player-events'
 import type { PlaybackState, VideoPlayerOptions, VideoPlaylistTrack } from './video-player-options'
@@ -40,6 +42,7 @@ export class VideoPlayer {
   private lastPosition = 0
   private poster?: string
   private posterElement?: HTMLVideoElement
+  private frameSession?: AbortController
   private readonly mediaSession?: BrowserMediaSession
   private state: PlaybackState = 'idle'
   private loadRequestId = 0
@@ -158,6 +161,7 @@ export class VideoPlayer {
 
   /** Release current media resources and retain the selected source for a later load. */
   unload(): void {
+    this.endFrameSession()
     this.loadRequestId++
     this.playbackIntent++
     this.metadataLoad = undefined
@@ -297,9 +301,49 @@ export class VideoPlayer {
 
   /** Draw one decoded frame, optionally cropping or compositing into an existing canvas. */
   drawToCanvas(canvas: HTMLCanvasElement, options?: VideoFrameDrawOptions): VideoFrameDrawResult {
+    return new VideoFrameRenderer(this.requireFrameElement()).drawToCanvas(canvas, options)
+  }
+
+  /** Observe the loaded source until unsubscribe, replacement, failure or disposal. */
+  observeFrames(listener: (frame: VideoFrameObservation) => void, options: FrameObserverOptions = {}): () => void {
+    const element = this.requireFrameElement()
+    this.frameSession ??= new AbortController()
+    return observeVideoFrames(element, listener, options, this.frameSession.signal)
+  }
+
+  /** Native cumulative playback counters, or undefined when unsupported. */
+  getPlaybackQuality(): VideoPlaybackQuality | undefined {
+    this.requireLivePlayer()
+    return this.getVideoElement()?.getVideoPlaybackQuality?.()
+  }
+
+  /** Capture the current frame or seek to a time in seconds. Close returned bitmaps after use. */
+  captureFrame(options?: FrameCaptureOptions & { output?: 'blob' }): Promise<Blob>
+  captureFrame(options: FrameCaptureOptions & { output: 'dataURL' }): Promise<string>
+  captureFrame(options: FrameCaptureOptions & { output: 'imageBitmap' }): Promise<ImageBitmap>
+  captureFrame(options: FrameCaptureOptions): Promise<Blob | string | ImageBitmap>
+  async captureFrame(options: FrameCaptureOptions = {}): Promise<Blob | string | ImageBitmap> {
+    const element = this.requireFrameElement()
+    const requestId = this.loadRequestId
+    if (options.time !== undefined || (element.readyState === 1 && !element.seeking)) {
+      await this.seek(options.time ?? element.currentTime)
+      this.checkLoadRequest(requestId)
+    }
+    this.frameSession ??= new AbortController()
+    return captureVideoFrame(element, options, this.frameSession.signal)
+  }
+
+  private requireFrameElement(): HTMLVideoElement {
+    this.requireLivePlayer()
     const element = this.getVideoElement()
     if (!element) throw new GVideoError('RENDER_ERROR', 'The active engine does not expose a video element')
-    return new VideoFrameRenderer(element).drawToCanvas(canvas, options)
+    return element
+  }
+
+  private endFrameSession(): void {
+    // AI modified: the next source may use a different element, including during fallback.
+    this.frameSession?.abort()
+    this.frameSession = undefined
   }
 
   /** Request inline or platform-default video presentation. */
@@ -521,6 +565,7 @@ export class VideoPlayer {
   dispose(): void {
     if (this.isDisposed) return
     this.isDisposed = true
+    this.endFrameSession()
     this.loadRequestId++
     this.playbackIntent++
     for (const remove of this.removeEngineListeners) remove()
@@ -540,6 +585,7 @@ export class VideoPlayer {
   }
 
   private beginMetadataLoad(startIndex = 0): Promise<void> {
+    this.endFrameSession()
     const requestId = ++this.loadRequestId
     const sources = this.sourceCandidates
     this.hasLoadedSource = false
@@ -624,6 +670,7 @@ export class VideoPlayer {
       const requestId = this.loadRequestId
       const intent = this.playbackIntent
       if (name === 'error') {
+        this.endFrameSession()
         const wasLoaded = this.hasLoadedSource
         // AI modified: engines release failed sources; a user-initiated retry must reopen the media.
         this.hasLoadedSource = false

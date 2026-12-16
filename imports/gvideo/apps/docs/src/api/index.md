@@ -58,6 +58,65 @@ console.log(frame.width, frame.height, frame.currentTime)
 
 源矩形单位为视频像素，目标矩形单位为画布像素。默认在没有给出 `x / y` 时将画布尺寸调整为目标大小。可显式传 `resizeCanvas: false` 保留原尺寸，或传 `clear: true` 在绘制前清空画布。绘制要求至少有一帧已解码（`getReadyState() >= 2`）。
 
+### 画面适配与方向
+
+`fit` 默认为 `'fill'`，画面拉伸到目标矩形。选 `'contain'` 时等比居中，保留完整画面，空白区保留已有像素。选 `'cover'` 时等比居中裁剪，只覆盖目标矩形。复用画布且希望清除旧像素时传 `clear: true`，它会清空整张画布。
+
+`rotation` 支持顺时针 0、90、180、270 度。源裁剪在旋转前执行，`flipX` 和 `flipY` 沿旋转后的水平、垂直方向镜像。目标宽高以旋转后的画面为准，90 度和 270 度默认交换宽高。
+
+### 帧观测与播放质量
+
+```ts
+await player.load()
+const stop = player.observeFrames(frame => {
+  console.log(frame.mediaTime, frame.metadata?.expectedDisplayTime)
+  player.drawToCanvas(canvas, { width: 320, height: 180, fit: 'cover' })
+})
+await player.play()
+// 结束观测时调用
+stop()
+const quality = player.getPlaybackQuality()
+console.log(quality?.totalVideoFrames, quality?.droppedVideoFrames)
+```
+
+在加载完成后订阅。原生回调的 `source` 为 `'video-frame'`，`metadata` 是浏览器提供的呈现信息。`mediaTime` 为媒体时间（秒），`now` 和 `expectedDisplayTime` 为浏览器高精度时间（毫秒）。
+
+缺少原生帧回调时，默认使用 `requestAnimationFrame` 采样变化的播放位置。此时 `source` 为 `'animation-frame'`，没有 `metadata`，不能保证逐帧精度。需要精确时间时传第二个参数 `{ fallback: 'none' }`，不支持时抛出 `RENDER_ERROR`。重新加载、换源、媒体失败、卸载或销毁都会结束当前订阅，新源加载后需要重新订阅。浏览器不提供播放质量统计时，`getPlaybackQuality()` 返回 `undefined`。
+
+### 单帧导出
+
+```ts
+const png = await player.captureFrame()
+const jpeg = await player.captureFrame({
+  time: 3, output: 'dataURL', mimeType: 'image/jpeg', quality: 0.85,
+  width: 320, height: 180, fit: 'cover',
+})
+const bitmap = await player.captureFrame({ output: 'imageBitmap', rotation: 90 })
+try {
+  context.drawImage(bitmap, 0, 0)
+} finally {
+  bitmap.close()
+}
+```
+
+默认返回当前帧的 PNG `Blob`。传入 `time` 会在当前播放器上执行精确定位，改变播放位置，不自动暂停或恢复原进度。定位遵循 `seek()` 的范围和取消规则。导出支持绘制时的源裁剪、尺寸、适配和方向选项。`mimeType` 与 `quality`（0 到 1）仅供 Blob 和 Data URL 编码器使用，实际格式取决于浏览器支持。
+
+`load()` 只等待元信息。在可检测到浏览器尚未提交首帧时，导出最多额外等待 5 秒。首帧等待超时、编码失败、跨域像素受限或缺少所需的导出能力时，检查 `RENDER_ERROR` 和 `cause`。跨域源需在加载前配置 `crossOrigin`，服务端也要允许相应的跨域访问。
+
+### 批量缩略图
+
+```ts
+import { generateThumbnails } from '@guoxk/gvideo/thumbnails'
+
+const images = await generateThumbnails(file, [0, 3, 1], {
+  width: 160, height: 90, fit: 'contain', mimeType: 'image/webp',
+})
+```
+
+传入 URL、源描述、原始 `File` / `Blob` 或独立的 `VideoSource` 实例。工具在同一个离屏引擎中串行定位和编码，返回与输入时间顺序一致的 `Blob[]`，保留重复时间。空数组不加载媒体。时间必须是有限非负秒数。为保持原始宽高比并限制图片体积，建议同时指定宽、高和 `fit`。
+
+主播放器可继续使用同一原始文件。请勿传入主播放器正在使用的源对象或适配器实例。HLS、DASH 需要通过 `adapters` 传入新建的对应适配器。可用 `signal` 取消任务。任一帧失败或取消会拒绝整批请求并释放离屏会话。
+
 ## 事件与错误
 
 `on(name, handler)` 和 `once(name, handler)` 返回退订函数；也可使用 `off()` 或 `removeAllListeners()`。

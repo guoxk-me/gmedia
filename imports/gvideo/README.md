@@ -15,6 +15,8 @@ pnpm example:dev
 
 示例页还提供本地 HLS 和 DASH 测试流，两者复用同一段 8 秒视频的两档分辨率。可以观察分片加载、切换清晰度，并恢复自动选轨。各子入口的依赖和浏览器限制见[流媒体播放指南](./apps/docs/src/guide/adaptive-playback.md)。
 
+核心包支持帧呈现时间观测、播放质量统计和单帧导出。独立入口 `@guoxk/gvideo/thumbnails` 可批量提取缩略图，不改变播放进度。用法见[帧工具 API](./apps/docs/src/api/index.md)。
+
 ## 仓库结构
 
 | 目录 | 用途 |

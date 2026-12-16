@@ -14,6 +14,10 @@
       "import": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
       "require": { "types": "./dist/index.d.cts", "default": "./dist/index.cjs" }
     },
+    "./thumbnails": {
+      "import": { "types": "./dist/thumbnails.d.ts", "default": "./dist/thumbnails.js" },
+      "require": { "types": "./dist/thumbnails.d.cts", "default": "./dist/thumbnails.cjs" }
+    },
     "./hls": {
       "import": { "types": "./dist/hls.d.ts", "default": "./dist/hls.js" },
       "require": { "types": "./dist/hls.d.cts", "default": "./dist/hls.cjs" }

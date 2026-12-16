@@ -5,7 +5,6 @@ import { computed, onBeforeUnmount, shallowRef } from 'vue'
 
 export function useVideoPreview(canvas: Readonly<ShallowRef<HTMLCanvasElement | null>>) {
   let player: VideoPlayer | undefined
-  let playbackFrame: number | undefined
   const playbackState = shallowRef<PlaybackState>('idle')
   const metadata = shallowRef<VideoMetadata>()
   const filename = shallowRef('')
@@ -42,20 +41,7 @@ export function useVideoPreview(canvas: Readonly<ShallowRef<HTMLCanvasElement | 
     }
   }
 
-  function followPlayback(): void {
-    drawFrame()
-    if (playbackState.value === 'playing')
-      playbackFrame = requestAnimationFrame(followPlayback)
-  }
-
-  function stopDrawing(): void {
-    if (playbackFrame !== undefined)
-      cancelAnimationFrame(playbackFrame)
-    playbackFrame = undefined
-  }
-
   function releasePreview(): void {
-    stopDrawing()
     player?.dispose()
     player = undefined
   }
@@ -75,12 +61,7 @@ export function useVideoPreview(canvas: Readonly<ShallowRef<HTMLCanvasElement | 
     // AI modified: each selection owns its source and ignores completed work from the previous file.
     const selectedPlayer = new VideoPlayer({ source: new BlobVideoSource(file), preload: 'auto' })
     player = selectedPlayer
-    selectedPlayer.on('statechange', (state) => {
-      playbackState.value = state
-      stopDrawing()
-      if (state === 'playing')
-        followPlayback()
-    })
+    selectedPlayer.on('statechange', (state) => { playbackState.value = state })
     selectedPlayer.on('loadedmetadata', () => { metadata.value = selectedPlayer.getMetadata() })
     selectedPlayer.on('loadeddata', drawFrame)
     selectedPlayer.on('seeked', drawFrame)
@@ -88,6 +69,9 @@ export function useVideoPreview(canvas: Readonly<ShallowRef<HTMLCanvasElement | 
     selectedPlayer.on('error', showFailure)
     try {
       await selectedPlayer.load()
+      // AI modified: draw presented frames, including the first one, until this file is released.
+      if (selectedPlayer === player)
+        selectedPlayer.observeFrames(drawFrame)
     }
     catch (error) {
       if (selectedPlayer === player)

@@ -10,6 +10,12 @@ export interface VideoFrameDrawOptions {
   sourceY?: number
   sourceWidth?: number
   sourceHeight?: number
+  /** Fit the rotated crop into the destination rectangle. Defaults to fill. */
+  fit?: 'fill' | 'contain' | 'cover'
+  /** Clockwise degrees, before mirroring on the destination axes. */
+  rotation?: 0 | 90 | 180 | 270
+  flipX?: boolean
+  flipY?: boolean
   /** Defaults to true when neither destination offset is specified. */
   resizeCanvas?: boolean
   /** Clear the entire canvas before drawing. Defaults to false. */
@@ -38,8 +44,13 @@ export class VideoFrameRenderer {
     const sourceY = options.sourceY ?? 0
     const sourceWidth = options.sourceWidth ?? videoWidth - sourceX
     const sourceHeight = options.sourceHeight ?? videoHeight - sourceY
-    const width = options.width ?? sourceWidth
-    const height = options.height ?? sourceHeight
+    const { rotation = 0, fit = 'fill', flipX, flipY } = options
+    if (![0, 90, 180, 270].includes(rotation) || !['fill', 'contain', 'cover'].includes(fit)) {
+      throw new GVideoError('RENDER_ERROR', 'Unsupported frame rotation or fit')
+    }
+    const swapsAxes = rotation === 90 || rotation === 270
+    const width = options.width ?? (swapsAxes ? sourceHeight : sourceWidth)
+    const height = options.height ?? (swapsAxes ? sourceWidth : sourceHeight)
     const x = options.x ?? 0
     const y = options.y ?? 0
     if (![sourceX, sourceY, x, y].every(Number.isFinite)
@@ -56,7 +67,31 @@ export class VideoFrameRenderer {
         if (canvas.height !== Math.ceil(height)) canvas.height = Math.ceil(height)
       }
       if (options.clear) context.clearRect(0, 0, canvas.width, canvas.height)
-      context.drawImage(this.element, sourceX, sourceY, sourceWidth, sourceHeight, x, y, width, height)
+      if (fit === 'fill' && !rotation && !flipX && !flipY) {
+        context.drawImage(this.element, sourceX, sourceY, sourceWidth, sourceHeight, x, y, width, height)
+      } else {
+        // AI modified: fit in the unrotated coordinate space and clip cover to this tile only.
+        const boxWidth = swapsAxes ? height : width
+        const boxHeight = swapsAxes ? width : height
+        const scale = (fit === 'cover' ? Math.max : Math.min)(boxWidth / sourceWidth, boxHeight / sourceHeight)
+        const drawWidth = fit === 'fill' ? boxWidth : sourceWidth * scale
+        const drawHeight = fit === 'fill' ? boxHeight : sourceHeight * scale
+        context.save()
+        try {
+          context.translate(x + width / 2, y + height / 2)
+          context.scale(flipX ? -1 : 1, flipY ? -1 : 1)
+          context.rotate(rotation * Math.PI / 180)
+          if (fit === 'cover') {
+            const bounds = new Path2D()
+            bounds.rect(-boxWidth / 2, -boxHeight / 2, boxWidth, boxHeight)
+            context.clip(bounds)
+          }
+          context.drawImage(this.element, sourceX, sourceY, sourceWidth, sourceHeight,
+            -drawWidth / 2, -drawHeight / 2, drawWidth, drawHeight)
+        } finally {
+          context.restore()
+        }
+      }
     } catch (cause) {
       throw new GVideoError('RENDER_ERROR', 'Could not draw the video frame', cause)
     }

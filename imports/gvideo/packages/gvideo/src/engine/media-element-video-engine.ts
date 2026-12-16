@@ -200,7 +200,8 @@ export class MediaElementVideoEngine implements VideoEngine {
     if (duration === Infinity && seekable.length > 0) {
       target = Math.max(seekable.start(0), Math.min(target, seekable.end(seekable.length - 1)))
     }
-    if (target === this.element.currentTime && !this.element.seeking) return
+    // AI modified: metadata alone at time zero does not guarantee a decoded frame for capture.
+    if (target === this.element.currentTime && !this.element.seeking && this.element.readyState >= 2) return
     const request = new AbortController()
     this.seekRequest = request
     try {

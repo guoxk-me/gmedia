@@ -62,6 +62,8 @@ export class FakeVideoElement extends EventTarget {
   }
 
   finishSeek(): void {
+    // AI modified: a completed native seek makes the destination frame available.
+    this.readyState = Math.max(this.readyState, 2)
     this.seeking = false
     this.dispatchEvent(new Event('seeked'))
   }

@@ -18,10 +18,10 @@ describe('published root entry', () => {
       cpSync(resolve(packageRoot, 'dist'), resolve(consumer, 'dist'), { recursive: true })
       cpSync(resolve(packageRoot, 'package.json'), resolve(consumer, 'package.json'))
       for (const [mode, statement] of [
-        ['module', "import { VideoPlayer } from '@guoxk/gvideo'"],
-        ['commonjs', "const { VideoPlayer } = require('@guoxk/gvideo')"],
+        ['module', "import { VideoPlayer } from '@guoxk/gvideo'; import { generateThumbnails } from '@guoxk/gvideo/thumbnails'"],
+        ['commonjs', "const { VideoPlayer } = require('@guoxk/gvideo'); const { generateThumbnails } = require('@guoxk/gvideo/thumbnails')"],
       ]) {
-        execFileSync(process.execPath, ['--input-type', mode, '--eval', statement + '; new VideoPlayer().dispose()'], { cwd: consumer })
+        execFileSync(process.execPath, ['--input-type', mode, '--eval', statement + '; new VideoPlayer().dispose(); generateThumbnails("", [])'], { cwd: consumer })
       }
     } finally {
       rmSync(consumer, { recursive: true, force: true })
@@ -54,9 +54,10 @@ describe('published root entry', () => {
     const exports: unknown = JSON.parse(output)
     expect(exports).toEqual(expect.arrayContaining(publicExports))
     expect(exports).not.toContain('GVideoController')
+    expect(exports).not.toContain('generateThumbnails')
   })
 
-  it.each(['index.js', 'index.cjs', 'index.d.ts', 'index.d.cts'])('ships %s with a source map', (file) => {
+  it.each(['index.js', 'index.cjs', 'index.d.ts', 'index.d.cts', 'thumbnails.js', 'thumbnails.cjs', 'thumbnails.d.ts', 'thumbnails.d.cts'])('ships %s with a source map', (file) => {
     expect(existsSync(resolve(packageRoot, 'dist', file))).toBe(true)
     expect(existsSync(resolve(packageRoot, 'dist', file + '.map'))).toBe(true)
   })

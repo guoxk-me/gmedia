@@ -84,3 +84,28 @@ unsubscribe()
 `drawToCanvas(canvas, { sourceX, sourceY, sourceWidth, sourceHeight, x, y, width, height })` 支持裁剪和缩放。给出目标偏移时默认保留画布尺寸，也可显式传入 `resizeCanvas: false` 组合多张帧。`new VideoFrameRenderer(element)` 可独立绘制其他播放器的原生视频元素。
 
 上层可以读取 `gaudio` 的 `getCurrentTime()`，将其传给 `video.seek(seconds)`，等待完成后再绘制，以对齐暂停预览或用户拖动的位置。持续播放时的主时钟、漂移纠正和共同启停由上层负责。
+
+## 帧观测、导出与批量缩略图
+
+```ts
+import { generateThumbnails } from '@guoxk/gvideo/thumbnails'
+
+// 当前播放器已加载。换源时订阅自动结束。
+const stop = player.observeFrames(({ mediaTime }) => console.log(mediaTime))
+const quality = player.getPlaybackQuality()
+stop()
+
+const current = await player.captureFrame() // PNG Blob
+const preview = await player.captureFrame({ time: 2, output: 'dataURL', rotation: 90 })
+const bitmap = await player.captureFrame({ output: 'imageBitmap' })
+bitmap.close()
+
+// 传入原始 File，使用独立离屏会话，不移动当前播放器。
+const images = await generateThumbnails(file, [0, 1, 2], {
+  width: 160, height: 90, fit: 'cover', mimeType: 'image/jpeg', quality: 0.8,
+})
+```
+
+`captureFrame({ time })` 会改变当前进度。绘制和导出均支持 `fit`（默认 `fill`，可选 `contain` 或 `cover`）、顺时针直角旋转、`flipX` 和 `flipY`。跨域导出需要正确的 CORS 配置。批量任务按输入顺序返回 `Blob[]`，可传 `signal` 取消。自定义源和适配器须使用独立实例。
+
+`observeFrames` 优先使用原生帧回调，缺少支持时用动画帧采样当前时间。传入第二个参数 `{ fallback: 'none' }` 可禁止降级。缺少原生质量统计时 `getPlaybackQuality()` 返回 `undefined`。
