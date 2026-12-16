@@ -1276,6 +1276,9 @@ export class MediaElementAudioEngine implements AudioEngine {
 
   async #seekMediaElement(seconds: number, canSeekToKeyframe: boolean): Promise<void> {
     this.cancelActiveSeek()
+    // AI modified: WebKit may report zero duration for sequential audio and never finish a seek clamped to zero.
+    if (seconds > 0 && this.audioElement.duration === 0 && !this.audioElement.seekable.length)
+      throw new GAudioError('SOURCE_UNAVAILABLE', 'Could not reach the requested audio position')
     const targetTime = mediaSeekTarget(this.audioElement, seconds)
 
     await new Promise<void>((resolve, reject) => {

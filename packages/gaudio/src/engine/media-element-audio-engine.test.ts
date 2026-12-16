@@ -929,6 +929,18 @@ describe('mediaElementEngine', () => {
     await engine.dispose()
   })
 
+  it('rejects positive seeks when a sequential response reports zero duration and no seekable range', async () => {
+    const element = new FakeAudioElement()
+    element.duration = 0
+    const engine = new MediaElementAudioEngine(element as unknown as HTMLAudioElement)
+    await expect(engine.seek(480)).rejects.toMatchObject({ code: 'SOURCE_UNAVAILABLE' })
+    await expect(engine.seek(0)).resolves.toBeUndefined()
+    element.duration = 600
+    await expect(engine.seek(480)).resolves.toBeUndefined()
+    expect(element.currentTime).toBe(480)
+    await engine.dispose()
+  })
+
   it('allows a rounded audio clock and bounds exact seeks by the VOD duration', async () => {
     const element = new FakeAudioElement()
     const engine = new MediaElementAudioEngine(element as unknown as HTMLAudioElement)

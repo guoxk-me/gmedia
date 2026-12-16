@@ -3,7 +3,7 @@
 ## 0.6.0 - 2026-12-16
 
 - Avoid redundant range copies during playback and create cancellation errors only for matching pending controls. Reduce the size of bundled player internals.
-- Reject exact native seeks with `SOURCE_UNAVAILABLE` when the browser falls back to the start or a buffered edge. Keep the loaded source playable.
+- Reject exact native seeks with `SOURCE_UNAVAILABLE` when the browser falls back to the start or a buffered edge, or reports zero duration and no seekable range for a positive target. Keep the loaded source playable.
 - Skip unused native HLS and Media Source checks when the preferred implementation is available.
 - Avoid retaining ordinary representation IDs from past DASH periods during long live streams.
 - Keep DASH audio playable after timed text errors and report them through `streamerror`.
