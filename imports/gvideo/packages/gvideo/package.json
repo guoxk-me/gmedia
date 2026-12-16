@@ -1,0 +1,50 @@
+{
+  "name": "@guoxk/gvideo",
+  "version": "0.0.0",
+  "type": "module",
+  "sideEffects": false,
+  "description": "Browser video playback and Canvas frame rendering in TypeScript.",
+  "license": "MIT",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": ["README.md", "dist"],
+  "exports": {
+    ".": {
+      "import": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
+      "require": { "types": "./dist/index.d.cts", "default": "./dist/index.cjs" }
+    },
+    "./hls": {
+      "import": { "types": "./dist/hls.d.ts", "default": "./dist/hls.js" },
+      "require": { "types": "./dist/hls.d.cts", "default": "./dist/hls.cjs" }
+    },
+    "./dash": {
+      "import": { "types": "./dist/dash.d.ts", "default": "./dist/dash.js" },
+      "require": { "types": "./dist/dash.d.cts", "default": "./dist/dash.cjs" }
+    }
+  },
+  "scripts": {
+    "build": "tsdown --config-loader native",
+    "dev": "tsdown --config-loader native --watch --no-clean",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "peerDependencies": {
+    "hls.js": "^1.6.16",
+    "dashjs": "^5.2.0"
+  },
+  "peerDependenciesMeta": {
+    "hls.js": { "optional": true },
+    "dashjs": { "optional": true }
+  },
+  "devDependencies": {
+    "hls.js": "1.6.16",
+    "dashjs": "5.2.0",
+    "@guoxk/gvideo-typescript-config": "workspace:*",
+    "@types/node": "^22.15.0",
+    "tsdown": "0.22.2",
+    "vitest": "4.1.8",
+    "typescript": "latest"
+  }
+}

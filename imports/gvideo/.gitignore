@@ -1,0 +1,10 @@
+node_modules
+dist
+.turbo
+.vite
+**/.vitepress/cache/
+*.tsbuildinfo
+pnpm-debug.log*
+*.local
+test-results/
+playwright-report/
