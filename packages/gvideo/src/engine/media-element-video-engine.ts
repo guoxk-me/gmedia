@@ -3,6 +3,7 @@ import type { VideoEngine, VideoEngineEvents } from './video-engine'
 import type { PreloadMode, TimeRange, VideoFormatSupport, VideoMetadata } from './video-engine-types'
 import { GVideoError } from '../errors/errors'
 import { EventEmitter } from '../events/event-emitter'
+import { needsFirstFrame, waitForFirstFrame } from '../rendering/first-frame'
 import { mediaElementError } from './media-element-errors'
 import { mediaTimeRanges } from './media-element-ranges'
 
@@ -201,11 +202,11 @@ export class MediaElementVideoEngine implements VideoEngine {
       target = Math.max(seekable.start(0), Math.min(target, seekable.end(seekable.length - 1)))
     }
     // AI modified: metadata alone at time zero does not guarantee a decoded frame for capture.
-    if (target === this.element.currentTime && !this.element.seeking && this.element.readyState >= 2) return
+    const isAtTarget = target === this.element.currentTime && !this.element.seeking && this.element.readyState >= 2
     const request = new AbortController()
     this.seekRequest = request
     try {
-      await new Promise<void>((resolve, reject) => {
+      if (!isAtTarget) await new Promise<void>((resolve, reject) => {
         const options = { signal: request.signal }
         request.signal.addEventListener('abort', () => reject(request.signal.reason), { once: true })
         const canSeekToKeyframe = shouldFastSeek && typeof this.element.fastSeek === 'function'
@@ -222,6 +223,10 @@ export class MediaElementVideoEngine implements VideoEngine {
         else this.element.currentTime = target
         finish()
       })
+      // AI modified: Chromium can fire seeked before a paused video's first frame is drawable.
+      if (!shouldFastSeek && this.element.paused && !this.element.ownerDocument?.hidden && needsFirstFrame(this.element)) {
+        await waitForFirstFrame(this.element, request.signal)
+      }
     }
     catch (cause) {
       if (cause instanceof GVideoError) throw cause

@@ -174,6 +174,30 @@ describe('native video sessions', () => {
     await interrupted
   })
 
+  it('waits for the first drawable frame after seeked and cancels the superseded callback', async () => {
+    const { engine, element } = nativePlayer()
+    await loadMetadata(engine, element)
+    const video = element.asVideoElement()
+    const callbacks: VideoFrameRequestCallback[] = []
+    video.getVideoPlaybackQuality = () => ({ creationTime: 0, totalVideoFrames: 0, droppedVideoFrames: 0, corruptedVideoFrames: 0 })
+    video.requestVideoFrameCallback = callback => callbacks.push(callback)
+    video.cancelVideoFrameCallback = vi.fn()
+    const first = expect(engine.seek(2)).rejects.toMatchObject({ code: 'SEEK_ABORTED' })
+    element.finishSeek()
+    await Promise.resolve()
+    expect(callbacks).toHaveLength(1)
+    const reached = vi.fn()
+    const latest = engine.seek(3).then(reached)
+    element.finishSeek()
+    await first
+    expect(video.cancelVideoFrameCallback).toHaveBeenCalledWith(1)
+    expect(reached).not.toHaveBeenCalled()
+    callbacks[1](0, { mediaTime: 3 } as VideoFrameCallbackMetadata)
+    await latest
+    expect(reached).toHaveBeenCalledOnce()
+    engine.dispose()
+  })
+
   it('rejects an exact seek if a non-seekable server returns a frame at the old position', async () => {
     const { engine, element } = nativePlayer()
     await loadMetadata(engine, element)
