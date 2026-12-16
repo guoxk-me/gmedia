@@ -60,7 +60,17 @@ export class VideoFrameRenderer {
 
     const context = canvas.getContext('2d')
     if (!context) throw new GVideoError('RENDER_ERROR', 'Canvas 2D context is unavailable')
+    let frame: VideoFrame | undefined
     try {
+      // AI modified: Linux WebKit can decode an offscreen video but paint it as transparent without a compositor frame.
+      const Frame = this.element.ownerDocument?.defaultView?.VideoFrame
+      if (Frame && !this.element.isConnected && this.element.getVideoPlaybackQuality?.().totalVideoFrames === 0) {
+        try {
+          frame = new Frame(this.element)
+        } catch {
+          // Cross-origin video may still be drawn to a tainted canvas.
+        }
+      }
       // AI modified: a size assignment clears the bitmap, including previously composited frames.
       if (options.resizeCanvas ?? (options.x === undefined && options.y === undefined)) {
         if (canvas.width !== Math.ceil(width)) canvas.width = Math.ceil(width)
@@ -68,7 +78,7 @@ export class VideoFrameRenderer {
       }
       if (options.clear) context.clearRect(0, 0, canvas.width, canvas.height)
       if (fit === 'fill' && !rotation && !flipX && !flipY) {
-        context.drawImage(this.element, sourceX, sourceY, sourceWidth, sourceHeight, x, y, width, height)
+        context.drawImage(frame ?? this.element, sourceX, sourceY, sourceWidth, sourceHeight, x, y, width, height)
       } else {
         // AI modified: fit in the unrotated coordinate space and clip cover to this tile only.
         const boxWidth = swapsAxes ? height : width
@@ -86,7 +96,7 @@ export class VideoFrameRenderer {
             bounds.rect(-boxWidth / 2, -boxHeight / 2, boxWidth, boxHeight)
             context.clip(bounds)
           }
-          context.drawImage(this.element, sourceX, sourceY, sourceWidth, sourceHeight,
+          context.drawImage(frame ?? this.element, sourceX, sourceY, sourceWidth, sourceHeight,
             -drawWidth / 2, -drawHeight / 2, drawWidth, drawHeight)
         } finally {
           context.restore()
@@ -94,6 +104,8 @@ export class VideoFrameRenderer {
       }
     } catch (cause) {
       throw new GVideoError('RENDER_ERROR', 'Could not draw the video frame', cause)
+    } finally {
+      frame?.close()
     }
 
     return { width, height, currentTime: this.element.currentTime }

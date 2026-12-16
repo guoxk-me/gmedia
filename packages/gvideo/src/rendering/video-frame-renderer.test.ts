@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { FakeCanvasElement } from '../test-support/fake-canvas'
 import { FakeVideoElement } from '../test-support/fake-media'
 import { VideoFrameRenderer } from './video-frame-renderer'
@@ -15,6 +15,28 @@ describe('VideoFrameRenderer', () => {
     expect(canvas.resizeCount).toBe(2)
     expect(canvas.context.drawImage).toHaveBeenCalledTimes(2)
     expect(canvas.context.clearRect).not.toHaveBeenCalled()
+  })
+
+  it('uses and releases the decoded offscreen frame even if drawing fails', () => {
+    const video = new FakeVideoElement().asVideoElement()
+    const close = vi.fn()
+    class DecodedFrame {
+      close = close
+    }
+    Object.defineProperties(video, {
+      readyState: { value: 2 },
+      isConnected: { value: false },
+      ownerDocument: { value: { defaultView: { VideoFrame: DecodedFrame } } },
+    })
+    video.getVideoPlaybackQuality = () => ({ creationTime: 0, totalVideoFrames: 0, droppedVideoFrames: 0, corruptedVideoFrames: 0 })
+    const canvas = new FakeCanvasElement()
+    const renderer = new VideoFrameRenderer(video)
+    renderer.drawToCanvas(canvas.asCanvasElement())
+    expect(vi.mocked(canvas.context.drawImage).mock.calls[0][0]).toBeInstanceOf(DecodedFrame)
+    expect(close).toHaveBeenCalledTimes(1)
+    vi.mocked(canvas.context.drawImage).mockImplementationOnce(() => { throw new Error('Drawing failed') })
+    expect(() => renderer.drawToCanvas(canvas.asCanvasElement())).toThrow('Could not draw')
+    expect(close).toHaveBeenCalledTimes(2)
   })
 
   it('composites a source crop into an offset rectangle without resetting the bitmap', () => {

@@ -2,6 +2,7 @@
 
 ## 0.1.0 - 2026-12-16
 
+- Draw the decoded frame when an offscreen video has no compositor frames, fixing transparent Canvas output on Linux WebKit.
 - Bundle only the live event dispatcher and reduce native range reads when tracking buffered media.
 - Avoid false frame timeouts during paused seeks and captures when Firefox or WebKit decodes a frame without updating its presentation count.
 - Avoid creating a temporary video element for HLS support checks when hls.js is preferred and supported.
