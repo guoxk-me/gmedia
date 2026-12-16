@@ -121,6 +121,7 @@
   },
   "devDependencies": {
     "@arethetypeswrong/core": "catalog:",
+    "@guoxk/media-core": "workspace:*",
     "@types/node": "catalog:",
     "dashjs": "catalog:",
     "hls.js": "catalog:",

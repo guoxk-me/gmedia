@@ -1,10 +1,6 @@
-type EventHandler<Payload> = (payload: Payload) => void
+import { EventListeners } from '@guoxk/media-core'
 
-// AI modified: keep one stable dispatch order until the listener set changes.
-type EventListeners<Payload> = EventHandler<Payload> | {
-  handlers: Set<EventHandler<Payload>>
-  snapshot?: readonly EventHandler<Payload>[]
-}
+type EventHandler<Payload> = (payload: Payload) => void
 
 type ErrorReportingGlobal = typeof globalThis & {
   reportError?: (error: unknown) => void
@@ -19,7 +15,11 @@ type ErrorReportingGlobal = typeof globalThis & {
  * @typeParam Events Object whose keys are event names and values are their payload types.
  */
 export class EventEmitter<Events extends object> {
-  private readonly handlers = new Map<keyof Events, EventListeners<Events[keyof Events]>>()
+  // AI modified: retain the public emitter API while sharing subscription management.
+  private readonly handlers = new EventListeners<Events>({
+    mode: 'snapshot',
+    reportError: error => this.reportListenerError(error),
+  })
 
   /**
    * Registers an event listener.
@@ -30,24 +30,7 @@ export class EventEmitter<Events extends object> {
    * @returns A function that removes this listener.
    */
   on<EventName extends keyof Events>(eventName: EventName, handler: EventHandler<Events[EventName]>): () => void {
-    const listeners = this.handlers.get(eventName)
-    const listener = handler as EventHandler<Events[keyof Events]>
-    // AI modified: engine and router forwarding usually need just one callback per event.
-    if (!listeners) {
-      this.handlers.set(eventName, listener)
-    }
-    else if (typeof listeners === 'function') {
-      if (listeners !== listener)
-        this.handlers.set(eventName, { handlers: new Set([listeners, listener]) })
-    }
-    else {
-      listeners.handlers.add(listener)
-      listeners.snapshot = undefined
-    }
-
-    return () => {
-      this.off(eventName, handler)
-    }
+    return this.handlers.on(eventName, handler)
   }
 
   /**
@@ -59,18 +42,7 @@ export class EventEmitter<Events extends object> {
    * @returns A function that removes this listener before it runs.
    */
   once<EventName extends keyof Events>(eventName: EventName, handler: EventHandler<Events[EventName]>): () => void {
-    let hasRun = false
-    const removeListener = this.on(eventName, (payload) => {
-      // AI modified: guard stale outer snapshots as well as re-entrant emits started inside this listener.
-      if (hasRun) {
-        return
-      }
-      hasRun = true
-      removeListener()
-      handler(payload)
-    })
-
-    return removeListener
+    return this.handlers.once(eventName, handler)
   }
 
   /**
@@ -81,16 +53,7 @@ export class EventEmitter<Events extends object> {
    * @param handler Listener reference originally passed to {@link on}.
    */
   off<EventName extends keyof Events>(eventName: EventName, handler: EventHandler<Events[EventName]>): void {
-    const listeners = this.handlers.get(eventName)
-    if (typeof listeners === 'function') {
-      if (listeners === handler)
-        this.handlers.delete(eventName)
-    }
-    else if (listeners?.handlers.delete(handler as EventHandler<Events[keyof Events]>)) {
-      listeners.snapshot = undefined
-      if (listeners.handlers.size === 0)
-        this.handlers.delete(eventName)
-    }
+    this.handlers.off(eventName, handler)
   }
 
   /**
@@ -105,32 +68,7 @@ export class EventEmitter<Events extends object> {
    * @param payload Payload delivered to every current listener.
    */
   emit<EventName extends keyof Events>(eventName: EventName, payload: Events[EventName]): void {
-    const listeners = this.handlers.get(eventName)
-
-    if (!listeners) {
-      return
-    }
-
-    if (typeof listeners === 'function') {
-      try {
-        listeners(payload)
-      }
-      catch (error) {
-        this.reportListenerError(error)
-      }
-      return
-    }
-
-    // AI modified: nested emits see mutations while the current dispatch finishes its original snapshot.
-    const snapshot = listeners.snapshot ??= [...listeners.handlers]
-    for (const handler of snapshot) {
-      try {
-        handler(payload)
-      }
-      catch (error) {
-        this.reportListenerError(error)
-      }
-    }
+    this.handlers.emit(eventName, payload)
   }
 
   /**
@@ -140,13 +78,7 @@ export class EventEmitter<Events extends object> {
    * @param eventName Optional event name. When omitted, every listener is removed.
    */
   clear<EventName extends keyof Events>(eventName?: EventName): void {
-    // AI modified: falsy event keys such as 0 and '' still identify a specific event.
-    if (eventName !== undefined) {
-      this.handlers.delete(eventName)
-      return
-    }
-
-    this.handlers.clear()
+    this.handlers.clear(eventName)
   }
 
   private reportListenerError(error: unknown): void {

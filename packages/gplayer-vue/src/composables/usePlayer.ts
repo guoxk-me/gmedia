@@ -1,21 +1,12 @@
+import type { VideoPlaylistTrack, VideoSourceInput } from '@guoxk/gvideo'
 import type { Quality, VideoOptions } from '../types'
-import { markRaw, reactive } from 'vue'
+import type { StreamState } from './component-video-engine'
+import { PlayerController } from '@guoxk/gplayer'
+import { VideoPlayer } from '@guoxk/gvideo'
+import { markRaw, reactive, toRaw } from 'vue'
+import { ComponentVideoEngine } from './component-video-engine'
 
-// ---------------------------------------------------------------------------
-// Quality enum (internal, not exported – labels are user-facing strings)
-// ---------------------------------------------------------------------------
-enum QUALITY {
-  '自动' = -1,
-  '流畅' = 480,
-  '高清' = 720,
-  '超清' = 1080,
-  '4K' = 2160,
-}
-
-// ---------------------------------------------------------------------------
-// Internal state shape
-// ---------------------------------------------------------------------------
-interface PlayerState {
+interface PlayerState extends StreamState {
   paused: boolean
   canplay: boolean
   currentTime: number
@@ -26,26 +17,18 @@ interface PlayerState {
   isFullscreen: boolean
   isPictureInPicture: boolean
   error: boolean
-  /** Raw representation list from hls.js / dashjs (kept as unknown to avoid hard deps) */
-  representation?: unknown[]
-  currentRepresentation?: unknown
-  qualityList: Quality[]
-  currentQuality: Quality | null
-  /** The underlying hls / dash / flv player instance */
-  player: unknown
-  type: string | null
   src: string
   options: VideoOptions
   loaded: boolean
 }
 
-// ---------------------------------------------------------------------------
-// GuoPlayer
-// ---------------------------------------------------------------------------
+// AI modified: GuoPlayer keeps the existing Vue API and millisecond clock over the headless controller.
 export class GuoPlayer {
-  private video: HTMLVideoElement
-  private _hasEverPlayed = false
+  private readonly player: VideoPlayer
+  private readonly controls: PlayerController<VideoSourceInput, VideoPlaylistTrack>
   private readonly listeners = new AbortController()
+  private hasEverPlayed = false
+  private pendingPlay?: Promise<void>
   private sourceVersion = 0
   state = reactive<PlayerState>({
     paused: true,
@@ -73,487 +56,203 @@ export class GuoPlayer {
   })
 
   constructor(
-    video: HTMLVideoElement,
+    private readonly video: HTMLVideoElement,
     src: string,
     type: string,
     options: VideoOptions,
   ) {
-    this.video = video
     this.state.options = { ...options }
-    this.video.muted = options.muted
-    // AI modified: setting the initial volume must preserve the requested mute state.
-    if (options.volume !== undefined && Number.isFinite(options.volume))
-      this.video.volume = Math.min(1, Math.max(0, options.volume))
-    this.state.volume = this.video.volume
+    const volume = options.volume !== undefined && Number.isFinite(options.volume)
+      ? Math.min(1, Math.max(0, options.volume))
+      : video.volume
+    const engine = new ComponentVideoEngine(video, this.state)
+    this.player = markRaw(new VideoPlayer({
+      autoplay: options.autoplay,
+      muted: options.muted,
+      volume,
+      loop: options.loop,
+      preload: options.preload === 'none' || options.preload === 'metadata' ? options.preload : 'auto',
+    }, engine))
+    this.controls = markRaw(new PlayerController(this.player))
+    this.controls.subscribe((snapshot) => {
+      this.state.paused = !this.pendingPlay && snapshot.isPaused
+      this.state.currentTime = snapshot.currentTime * 1000
+      this.state.duration = Number.isFinite(snapshot.duration) ? snapshot.duration * 1000 : 0
+      this.state.playPercentage = snapshot.progress
+      this.state.bufferPercentage = snapshot.bufferedProgress
+      this.state.volume = snapshot.volume
+      this.state.options.muted = snapshot.isMuted
+      // A rejected autoplay request can still be retried with a user gesture.
+      this.state.error = snapshot.state === 'error' && snapshot.error?.code !== 'PLAYBACK_BLOCKED'
+    })
     this.initVideoEvents()
     this.src(src, type)
   }
 
   private initVideoEvents() {
-    const v = this.video
-
-    // AI modified: remove every listener when this instance releases its video.
-    const options = { signal: this.listeners.signal }
-
-    v.addEventListener('canplay', () => {
-      if (!this._hasEverPlayed) {
-        this.state.loaded = true
-      }
+    this.player.on('canplay', () => {
+      this.state.loaded = !this.hasEverPlayed
       this.state.canplay = true
-    }, options)
-
-    v.addEventListener('waiting', () => {
+    })
+    this.player.on('waiting', () => {
       this.state.canplay = false
-    }, options)
-
-    v.addEventListener('timeupdate', () => {
-      this.state.currentTime = v.currentTime * 1000
-      this.state.playPercentage = this.state.duration
-        ? Math.min(1, Math.max(0, this.state.currentTime / this.state.duration))
-        : 0
-    }, options)
-
-    v.addEventListener('play', () => {
-      this._hasEverPlayed = true
+    })
+    this.player.on('play', () => {
+      this.hasEverPlayed = true
       this.state.loaded = false
-      this.state.paused = false
-    }, options)
-
-    v.addEventListener('pause', () => {
-      this.state.paused = true
-    }, options)
-
-    v.addEventListener('playing', () => {
+    })
+    this.player.on('playing', () => {
       this.state.canplay = true
-      this.state.paused = false
-    }, options)
-
-    v.addEventListener('ended', () => {
-      this.state.paused = true
-    }, options)
-
-    v.addEventListener('progress', () => {
-      this.state.bufferPercentage = v.buffered.length && Number.isFinite(v.duration) && v.duration > 0
-        ? Math.min(1, v.buffered.end(v.buffered.length - 1) / v.duration)
-        : 0
-    }, options)
-
-    const updateDuration = () => {
-      this.state.duration = Number.isFinite(v.duration) ? v.duration * 1000 : 0
-    }
-    v.addEventListener('loadedmetadata', updateDuration, options)
-    v.addEventListener('durationchange', updateDuration, options)
-    v.addEventListener('volumechange', () => {
-      this.state.options.muted = v.muted
-      this.state.volume = v.volume
-    }, options)
-    v.addEventListener('enterpictureinpicture', () => {
-      this.state.isPictureInPicture = true
-    }, options)
-    v.addEventListener('leavepictureinpicture', () => {
-      this.state.isPictureInPicture = false
-    }, options)
-    v.ownerDocument.addEventListener('fullscreenchange', () => {
-      this.state.isFullscreen = v.ownerDocument.fullscreenElement?.contains(v) ?? false
-    }, options)
-
-    v.addEventListener('error', () => {
-      this.state.error = true
-    }, options)
-  }
-
-  // -------------------------------------------------------------------------
-  // HLS (hls.js) – dynamically imported to keep it optional
-  // -------------------------------------------------------------------------
-  private async hls(src: string, sourceVersion: number) {
-    let HlsLib: typeof import('hls.js').default
-    try {
-      HlsLib = (await import('hls.js')).default
-    }
-    catch {
-      if (this.sourceVersion !== sourceVersion)
-        return
-      if (this.video.canPlayType('application/vnd.apple.mpegurl')) {
-        this.mp4(src)
-        return
-      }
-      this.state.error = true
-      console.error(
-        '[GPlayer] hls.js is not installed. Run: npm install hls.js',
-      )
-      return
-    }
-
-    if (this.sourceVersion !== sourceVersion)
-      return
-
-    if (HlsLib.isSupported()) {
-      const hls = new HlsLib({ startLevel: -1 })
-      this.state.player = markRaw(hls)
-      hls.on(HlsLib.Events.ERROR, (_, failure) => {
-        if (failure.fatal && this.sourceVersion === sourceVersion)
-          this.state.error = true
-      })
-      hls.on(HlsLib.Events.MANIFEST_PARSED, (_, manifest) => {
-        if (this.sourceVersion !== sourceVersion)
-          return
-        this.state.representation = manifest.levels
-        this.state.qualityList = manifest.levels.flatMap((level) => {
-          const label = QUALITY[level.height]
-          return label ? [{ label, representation: level }] : []
-        }).sort((a, b) => b.representation.height - a.representation.height)
-        if (this.state.options.autoplay)
-          this.play()
-      })
-      hls.on(HlsLib.Events.LEVEL_SWITCHED, (_, { level }) => {
-        if (this.sourceVersion !== sourceVersion)
-          return
-        const representation = hls.levels[level]
-        this.state.currentRepresentation = representation
-        this.state.currentQuality = this.state.qualityList.find(
-          quality => quality.label === QUALITY[representation?.height],
-        ) ?? null
-      })
-      hls.loadSource(src)
-      hls.attachMedia(this.video)
-    }
-    else if (this.video.canPlayType('application/vnd.apple.mpegurl')) {
-      this.mp4(src)
-    }
-    else {
-      this.state.error = true
-    }
-  }
-
-  // -------------------------------------------------------------------------
-  // DASH (dashjs) – dynamically imported to keep it optional
-  // -------------------------------------------------------------------------
-  private async dash(src: string, sourceVersion: number) {
-    let dashjs: typeof import('dashjs')
-    try {
-      dashjs = await import('dashjs')
-    }
-    catch {
-      if (this.sourceVersion !== sourceVersion)
-        return
-      this.state.error = true
-      console.error(
-        '[GPlayer] dashjs is not installed. Run: npm install dashjs',
-      )
-      return
-    }
-
-    if (this.sourceVersion !== sourceVersion)
-      return
-
-    const player = dashjs.MediaPlayer().create()
-    this.state.player = markRaw(player)
-    player.updateSettings({
-      streaming: {
-        abr: {
-          autoSwitchBitrate: { video: false, audio: false },
-        },
-        buffer: {
-          flushBufferAtTrackSwitch: true,
-          fastSwitchEnabled: true,
-        },
-      },
     })
 
-    const updateAvailableQualities = () => {
-      if (this.sourceVersion !== sourceVersion)
-        return
-      const reps = player.getRepresentationsByType('video')
-      const current = player.getCurrentRepresentationForType('video')
-      this.state.representation = reps
-      this.state.currentRepresentation = current
-
-      const list: Quality[] = []
-      for (const item of reps) {
-        const label = QUALITY[item.height as unknown as keyof typeof QUALITY]
-        if (label) {
-          const obj: Quality = { label: String(label), representation: item }
-          list.push(obj)
-          if (item.id === current?.id) {
-            this.state.currentQuality = obj
-          }
-        }
-      }
-      this.state.qualityList = list.sort(
-        (a, b) =>
-          QUALITY[b.label as keyof typeof QUALITY]
-          - QUALITY[a.label as keyof typeof QUALITY],
-      )
-    }
-
-    player.on(dashjs.MediaPlayer.events.STREAM_INITIALIZED, updateAvailableQualities)
-    player.initialize(this.video, src, this.state.options.autoplay)
+    const options = { signal: this.listeners.signal }
+    this.video.addEventListener('enterpictureinpicture', () => {
+      this.state.isPictureInPicture = true
+    }, options)
+    this.video.addEventListener('leavepictureinpicture', () => {
+      this.state.isPictureInPicture = false
+    }, options)
+    const owner = this.video.ownerDocument
+    owner.addEventListener('fullscreenchange', () => {
+      this.state.isFullscreen = owner.fullscreenElement?.contains(this.video) ?? false
+    }, options)
   }
 
-  // -------------------------------------------------------------------------
-  // FLV (flv.js) – dynamically imported to keep it optional
-  // -------------------------------------------------------------------------
-  private async flv(src: string, sourceVersion: number) {
-    let flvjs: typeof import('flv.js').default
-    try {
-      flvjs = (await import('flv.js')).default
-    }
-    catch {
-      if (this.sourceVersion !== sourceVersion)
-        return
-      this.state.error = true
-      console.error(
-        '[GPlayer] flv.js is not installed. Run: npm install flv.js',
-      )
-      return
-    }
-
-    if (this.sourceVersion !== sourceVersion)
-      return
-
-    if (flvjs.isSupported()) {
-      const flvPlayer = flvjs.createPlayer({ type: 'flv', url: src })
-      this.state.player = markRaw(flvPlayer)
-      flvPlayer.attachMediaElement(this.video)
-      flvPlayer.on(flvjs.Events.ERROR, () => {
-        if (this.sourceVersion === sourceVersion)
-          this.state.error = true
-      })
-      flvPlayer.load()
-      if (this.state.options.autoplay)
-        this.play()
-    }
-    else {
-      this.state.error = true
-    }
-  }
-
-  // -------------------------------------------------------------------------
-  // MP4 – native
-  // -------------------------------------------------------------------------
-  private mp4(src: string) {
-    this.video.autoplay = this.state.options.autoplay
-    this.video.src = src
-  }
-
-  // -------------------------------------------------------------------------
-  // Source switching (e.g. playlist next/prev)
-  // -------------------------------------------------------------------------
   src(newSrc: string, type: string) {
-    // AI modified: invalidate pending imports before detaching the previous source.
-    const sourceVersion = ++this.sourceVersion
-    if (this.state.src) {
-      this.destroyInternalPlayer()
-      this.video.removeAttribute('src')
-      this.video.load()
-    }
-
-    this.state.src = newSrc
-    this.state.type = type
-    this._hasEverPlayed = false
+    const version = ++this.sourceVersion
+    this.pendingPlay = undefined
+    this.hasEverPlayed = false
+    this.state.paused = true
     this.state.loaded = false
     this.state.canplay = false
-    this.state.error = false
-    this.state.paused = true
-    this.state.currentTime = 0
-    this.state.duration = 0
-    this.state.playPercentage = 0
-    this.state.bufferPercentage = 0
-    this.state.qualityList = []
-    this.state.currentQuality = null
-    this.state.representation = undefined
-    this.state.currentRepresentation = undefined
-
-    if (type === 'mpd')
-      this.dash(newSrc, sourceVersion)
-    else if (type === 'm3u8')
-      this.hls(newSrc, sourceVersion)
-    else if (type === 'flv')
-      this.flv(newSrc, sourceVersion)
-    else this.mp4(newSrc)
-  }
-
-  private destroyInternalPlayer() {
-    const p = this.state.player as {
-      destroy?: () => void
-      reset?: () => void
-    } | null
-    if (!p)
+    this.state.src = newSrc
+    this.state.type = type
+    const crossOrigin = this.video.crossOrigin
+    this.controls.setSource({
+      url: newSrc,
+      crossOrigin: crossOrigin === 'use-credentials' || crossOrigin === 'anonymous' || crossOrigin === '' ? crossOrigin : undefined,
+    })
+    // AI modified: keep passive native sources idle until play when preloading is disabled.
+    if (type === 'mp4' && !this.state.options.autoplay && this.state.options.preload === 'none')
       return
-    if (p.destroy)
-      p.destroy()
-    else
-      p.reset?.()
-    this.state.player = null
+    void this.controls.load().catch((error: unknown) => {
+      if (version === this.sourceVersion && this.state.error)
+        console.error('[GPlayer] load failed', error)
+    })
   }
 
-  // -------------------------------------------------------------------------
-  // Playback controls
-  // -------------------------------------------------------------------------
   play() {
-    const sourceVersion = this.sourceVersion
-    const promise = this.video.play()
-    if (promise) {
-      promise.catch((err: Error) => {
-        if (this.sourceVersion !== sourceVersion || err.name === 'AbortError')
-          return
-        console.error(`[GPlayer] play error: ${err.message} (${err.name})`)
-        this.pause()
-      })
-    }
+    // AI modified: keep the pause button available while metadata is loading.
+    const request = this.controls.play()
+    this.pendingPlay = request
     this.state.paused = false
+    void request.catch((error: unknown) => {
+      if (this.pendingPlay === request && this.state.error)
+        console.error('[GPlayer] play failed', error)
+    }).finally(() => {
+      if (this.pendingPlay !== request)
+        return
+      this.pendingPlay = undefined
+      this.state.paused = this.controls.getSnapshot().isPaused
+    })
   }
 
   pause() {
-    this.video.pause()
+    this.pendingPlay = undefined
+    this.controls.pause()
     this.state.paused = true
   }
 
   volumeChange(volume: number) {
-    // Unmute when user adjusts volume
-    this.video.muted = false
-    this.state.options.muted = false
-    this.state.volume = this.video.volume = volume
+    this.controls.setMuted(false)
+    this.controls.setVolume(volume)
   }
 
   toggleMuted() {
-    const next = !this.video.muted
-    this.state.options.muted = this.video.muted = next
+    this.controls.setMuted(!this.controls.getSnapshot().isMuted)
   }
 
   timeChange(time: number) {
-    this.video.currentTime = time / 1000
-    this.state.currentTime = time
+    const version = this.sourceVersion
+    const seek = this.controls.seek(time / 1000)
+    // Preserve synchronous feedback on the component's millisecond timeline.
+    this.controls.refresh()
+    void seek.catch((error: unknown) => {
+      if (version === this.sourceVersion && this.state.error)
+        console.error('[GPlayer] seek failed', error)
+    })
   }
 
   rateChange(rate: number) {
-    this.video.playbackRate = rate
+    this.controls.setPlaybackRate(rate)
   }
 
-  // -------------------------------------------------------------------------
-  // Quality switching
-  // -------------------------------------------------------------------------
   async toggleQuality(item: Quality) {
-    if (!this.state.representation)
+    const representations = this.state.representation
+    if (!representations)
       return
-
+    const selection = item.representation as { id?: string, height?: number } | undefined
+    let id = selection?.id
     if (this.state.type === 'm3u8') {
-      const player = this.state.player as {
-        levels: Array<{ height: number }>
-        currentLevel: number
-      } | null
-      if (!player)
-        return
-
-      const rep = item.representation as { height: number } | undefined
-      const targetIndex
-        = QUALITY[item.label as keyof typeof QUALITY] === -1
-          ? -1
-          : player.levels.findIndex(l => l.height === rep?.height)
-
-      player.currentLevel = targetIndex
+      // AI modified: the displayed list is sorted, while HLS requires the original level index.
+      const index = representations.findIndex(level => toRaw(level) === toRaw(selection))
+      const levelIndex = index >= 0
+        ? index
+        : representations.findIndex(level =>
+            selection?.height !== undefined && (level as { height?: number }).height === selection.height,
+          )
+      id = item.label === '自动' ? 'auto' : levelIndex >= 0 ? String(levelIndex) : undefined
     }
-
-    if (this.state.type === 'mpd') {
-      const player = this.state.player as {
-        setRepresentationForTypeById: (
-          type: string,
-          id: string,
-          force: boolean,
-        ) => void
-      } | null
-      if (!player)
-        return
-
-      const rep = item.representation as { id: string } | undefined
-      if (rep !== undefined) {
-        // AI modified: DASH representation IDs stay stable when the available qualities are sorted.
-        player.setRepresentationForTypeById('video', rep.id, true)
-      }
-    }
-
-    this.state.currentQuality = item
+    if (id === undefined)
+      return
+    const version = this.sourceVersion
+    await this.controls.setAdaptiveQuality(id)
+    if (version === this.sourceVersion)
+      this.state.currentQuality = item
   }
 
-  // -------------------------------------------------------------------------
-  // Fullscreen
-  // -------------------------------------------------------------------------
   fullScreen(playerEl: HTMLDivElement) {
-    playerEl.requestFullscreen?.()
-      .catch((err: Error) => {
-        console.error(`[GPlayer] fullscreen error: ${err.message}`)
-      })
+    playerEl.requestFullscreen?.().catch(error => console.error('[GPlayer] fullscreen error', error))
   }
 
   exitFullScreen() {
-    if (document.exitFullscreen && document.fullscreenElement) {
-      document
-        .exitFullscreen()
-        .then(() => {
-          this.state.isFullscreen = false
-        })
-        .catch((err: Error) => {
-          console.error(`[GPlayer] exitFullscreen error: ${err.message}`)
-        })
-    }
+    const owner = this.video.ownerDocument
+    if (owner.fullscreenElement)
+      owner.exitFullscreen().catch(error => console.error('[GPlayer] exitFullscreen error', error))
   }
 
-  // -------------------------------------------------------------------------
-  // Picture-in-Picture
-  // -------------------------------------------------------------------------
   pictureInPicture() {
-    this.video.requestPictureInPicture?.()
-      .catch((err: Error) => {
-        console.error(`[GPlayer] PiP error: ${err.message}`)
-      })
+    void this.player.requestPictureInPicture().catch(error => console.error('[GPlayer] PiP error', error))
   }
 
   exitPictureInPicture() {
-    if (document.exitPictureInPicture && document.pictureInPictureElement) {
-      document
-        .exitPictureInPicture()
-        .then(() => {
-          this.state.isPictureInPicture = false
-        })
-        .catch((err: Error) => {
-          console.error(`[GPlayer] exitPiP error: ${err.message}`)
-        })
-    }
+    void this.player.exitPictureInPicture().catch(error => console.error('[GPlayer] exitPiP error', error))
   }
 
-  // -------------------------------------------------------------------------
-  // Screenshot
-  // -------------------------------------------------------------------------
   screenshot() {
-    const canvas = document.createElement('canvas')
-    canvas.width = this.video.videoWidth
-    canvas.height = this.video.videoHeight
-    canvas.getContext('2d')!.drawImage(this.video, 0, 0)
-    const fileName = `${this.video.currentTime}.png`
-    canvas.toBlob((blob) => {
-      if (!blob)
+    const fileName = `${this.player.getCurrentTime()}.png`
+    const version = this.sourceVersion
+    void this.player.captureFrame().then((blob) => {
+      if (version !== this.sourceVersion)
         return
       const url = URL.createObjectURL(blob)
-      const a = Object.assign(document.createElement('a'), {
-        href: url,
-        download: fileName,
-        style: 'display:none',
-      })
-      document.body.appendChild(a)
-      a.click()
-      document.body.removeChild(a)
-      URL.revokeObjectURL(url)
-    }, 'image/png')
+      try {
+        const link = this.video.ownerDocument.createElement('a')
+        link.href = url
+        link.download = fileName
+        link.click()
+      }
+      finally {
+        URL.revokeObjectURL(url)
+      }
+    }).catch(error => console.error('[GPlayer] screenshot failed', error))
   }
 
-  // -------------------------------------------------------------------------
-  // Destroy
-  // -------------------------------------------------------------------------
   destroy() {
     this.sourceVersion++
+    this.pendingPlay = undefined
     this.listeners.abort()
-    this.destroyInternalPlayer()
-    this.video.removeAttribute('src')
-    this.video.load()
+    this.controls.dispose()
+    this.player.dispose()
   }
 }

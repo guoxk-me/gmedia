@@ -49,7 +49,7 @@
   "scripts": {
     "build": "tsdown",
     "dev": "tsdown --watch",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "vue-tsc --noEmit",
     "lint": "eslint -c ../../tooling/eslint-config/player-vue.mjs ."
   },
   "peerDependencies": {
@@ -74,6 +74,8 @@
     "@lucide/vue": "catalog:player"
   },
   "devDependencies": {
+    "@guoxk/gplayer": "workspace:*",
+    "@guoxk/gvideo": "workspace:*",
     "@guoxk/typescript-config": "workspace:*",
     "@types/node": "catalog:",
     "@vueuse/core": "catalog:player",

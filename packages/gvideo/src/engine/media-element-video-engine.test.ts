@@ -234,6 +234,36 @@ describe('native video sessions', () => {
     engine.dispose()
   })
 
+  it('finishes a paused seek when the first frame is counted after seeked without a video callback', async () => {
+    const { engine, element } = nativePlayer()
+    await loadMetadata(engine, element)
+    const video = element.asVideoElement()
+    let totalVideoFrames = 0
+    video.getVideoPlaybackQuality = () => ({ creationTime: 0, totalVideoFrames, droppedVideoFrames: 0, corruptedVideoFrames: 0 })
+    video.requestVideoFrameCallback = () => 7
+    video.cancelVideoFrameCallback = vi.fn()
+    const paints: FrameRequestCallback[] = []
+    const owner = Object.assign(new EventTarget(), {
+      defaultView: { requestAnimationFrame: (paint: FrameRequestCallback) => paints.push(paint), cancelAnimationFrame: vi.fn() },
+    })
+    Object.defineProperty(video, 'ownerDocument', { value: owner })
+    const reached = vi.fn()
+    const seek = engine.seek(2).then(reached)
+    element.finishSeek()
+    await Promise.resolve()
+    paints[0](16)
+    paints[1](32)
+    await Promise.resolve()
+    expect(video.cancelVideoFrameCallback).not.toHaveBeenCalled()
+    totalVideoFrames = 2
+    paints[2](48)
+    paints[3](64)
+    await seek
+    expect(reached).toHaveBeenCalledOnce()
+    expect(video.cancelVideoFrameCallback).toHaveBeenCalledWith(7)
+    engine.dispose()
+  })
+
   it('rejects an exact seek if a non-seekable server returns a frame at the old position', async () => {
     const { engine, element } = nativePlayer()
     await loadMetadata(engine, element)

@@ -75,6 +75,7 @@
     }
   },
   "devDependencies": {
+    "@guoxk/media-core": "workspace:*",
     "@guoxk/typescript-config": "workspace:*",
     "@types/node": "catalog:",
     "dashjs": "catalog:video",

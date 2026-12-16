@@ -44,7 +44,9 @@ app.use(GVideoPlugin)
 
 ## Development
 
-From the GMedia root, run `pnpm dev:player` for the Nuxt demo or `pnpm dev:player-docs` for the component guide. The headless `@guoxk/gplayer` package is reserved for future development.
+From the GMedia root, run `pnpm dev:player` for the Nuxt demo or `pnpm dev:player-docs` for the component guide. Run `pnpm exec turbo run build --filter=@guoxk/gplayer-vue` to build the component and its workspace dependencies.
+
+The component bundles the headless controller and video engine. Applications only need the component, its Vue peers and the optional playback SDKs for their formats. `GuoPlayer` and component refs continue to report milliseconds. The controller uses seconds internally. Source replacement and unmount release the active SDK and its listeners.
 
 ## License
 

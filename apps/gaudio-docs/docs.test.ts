@@ -4,8 +4,10 @@ import { createHash } from 'node:crypto'
 import { access, readdir, readFile, stat } from 'node:fs/promises'
 import { dirname, extname, relative, resolve } from 'node:path'
 import process from 'node:process'
+import { HttpAudioSource } from '@guoxk/gaudio'
 import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
+import { hlsMimeTypes, resolveAudioProtocol } from '../../packages/gaudio/src/source/audio-protocol'
 
 const docsRoot = resolve(import.meta.dirname)
 const demoTrackIds = ['aurora-loop', 'city-lantern', 'signal-bloom', 'warm-current'] as const
@@ -708,13 +710,11 @@ describe('documentation application', () => {
       chineseAdaptiveGuide,
       apiReference,
       chineseApiReference,
-      audioProtocolSource,
     ] = await Promise.all([
       readFile(resolve(docsRoot, 'guide/adaptive-playback.md'), 'utf8'),
       readFile(resolve(docsRoot, 'zh/guide/adaptive-playback.md'), 'utf8'),
       readFile(resolve(docsRoot, 'guide/api-reference.md'), 'utf8'),
       readFile(resolve(docsRoot, 'zh/guide/api-reference.md'), 'utf8'),
-      readFile(resolve(docsRoot, '../../packages/gaudio/src/source/audio-protocol.ts'), 'utf8'),
     ])
 
     expect(englishAdaptiveGuide).toContain('contentType')
@@ -734,15 +734,14 @@ describe('documentation application', () => {
     expect(englishAdaptiveGuide).not.toContain('Deep partial `hls.js`')
     expect(chineseAdaptiveGuide).not.toContain('深度 partial 的 `hls.js`')
     expect(apiReference).toContain('AdaptiveContentType')
-    // AI modified: protocol documentation must track every alias accepted by the shared router.
-    const hlsMimeTypeBlock = audioProtocolSource.match(/export const hlsMimeTypes = \[([\s\S]*?)\] as const/)?.[1] ?? ''
-    const hlsMimeTypes = [...hlsMimeTypeBlock.matchAll(/'([^']+)'/g)].map(mimeTypeMatch => mimeTypeMatch[1])
+    // AI modified: verify documented playlists against routing behavior independent of where detection lives.
     expect(hlsMimeTypes).toHaveLength(5)
     for (const hlsMimeType of hlsMimeTypes) {
+      expect(resolveAudioProtocol(new HttpAudioSource({ url: '/stream', mimeType: hlsMimeType }))).toBe('hls')
       expect(englishAdaptiveGuide).toContain(hlsMimeType)
       expect(chineseAdaptiveGuide).toContain(hlsMimeType)
     }
-    expect(audioProtocolSource).toContain('pathname.endsWith(\'.m3u\')')
+    expect(resolveAudioProtocol(new HttpAudioSource('/playlist.m3u'))).toBe('hls')
     expect(englishAdaptiveGuide).toContain('legacy `.m3u`')
     expect(chineseAdaptiveGuide).toContain('旧式 `.m3u`')
     // AI modified: examples must select ranked quality explicitly instead of assuming vendor order.

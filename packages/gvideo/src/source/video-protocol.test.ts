@@ -44,4 +44,9 @@ describe('resolveVideoProtocol', () => {
   it('uses the media engine for unknown URLs', () => {
     expect(resolveVideoProtocol(new HttpVideoSource('/video/episode.mp4'))).toBe('media')
   })
+
+  it('leaves malformed URLs and audio-only playlist hints to native playback', () => {
+    expect(resolveVideoProtocol(new HttpVideoSource('https://['))).toBe('media')
+    expect(resolveVideoProtocol(new HttpVideoSource({ url: '/playlist.m3u', mimeType: 'audio/mpegurl' }))).toBe('media')
+  })
 })

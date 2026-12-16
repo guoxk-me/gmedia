@@ -535,6 +535,9 @@ importers:
       '@arethetypeswrong/core':
         specifier: 'catalog:'
         version: 0.18.5
+      '@guoxk/media-core':
+        specifier: workspace:*
+        version: link:../media-core
       '@types/node':
         specifier: 'catalog:'
         version: 24.19.5
@@ -559,12 +562,24 @@ importers:
 
   packages/gplayer:
     devDependencies:
+      '@guoxk/gaudio':
+        specifier: workspace:*
+        version: link:../gaudio
+      '@guoxk/gvideo':
+        specifier: workspace:*
+        version: link:../gvideo
       '@guoxk/typescript-config':
         specifier: workspace:*
         version: link:../../tooling/typescript-config
+      '@types/node':
+        specifier: 'catalog:'
+        version: 24.19.5
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
+      vitest:
+        specifier: 'catalog:'
+        version: 4.1.12(@types/node@24.19.5)(@vitest/coverage-v8@4.1.12)(vite@8.4.3(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1))
 
   packages/gplayer-vue:
     dependencies:
@@ -572,6 +587,12 @@ importers:
         specifier: catalog:player
         version: 1.92.0(vue@3.5.47(typescript@5.9.3))
     devDependencies:
+      '@guoxk/gplayer':
+        specifier: workspace:*
+        version: link:../gplayer
+      '@guoxk/gvideo':
+        specifier: workspace:*
+        version: link:../gvideo
       '@guoxk/typescript-config':
         specifier: workspace:*
         version: link:../../tooling/typescript-config
@@ -608,6 +629,9 @@ importers:
 
   packages/gvideo:
     devDependencies:
+      '@guoxk/media-core':
+        specifier: workspace:*
+        version: link:../media-core
       '@guoxk/typescript-config':
         specifier: workspace:*
         version: link:../../tooling/typescript-config
@@ -666,9 +690,15 @@ importers:
       '@guoxk/typescript-config':
         specifier: workspace:*
         version: link:../../tooling/typescript-config
+      '@types/node':
+        specifier: 'catalog:'
+        version: 24.19.5
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
+      vitest:
+        specifier: 'catalog:'
+        version: 4.1.12(@types/node@24.19.5)(@vitest/coverage-v8@4.1.12)(vite@8.4.3(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1))
 
   tooling/typescript-config: {}
 

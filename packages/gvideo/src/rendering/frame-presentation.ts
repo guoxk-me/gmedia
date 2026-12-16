@@ -26,14 +26,18 @@ export async function waitForFramePresentation(element: HTMLVideoElement, signal
         if (element.seeking) reject(new GVideoError('SEEK_ABORTED', 'The requested frame was superseded'))
       }, options)
       callback = element.requestVideoFrameCallback(() => resolve())
-      // AI modified: a paused seek can already have presented its frame before seeked.
-      // In that case no new video callback is owed. Allow a complete paint cycle to settle.
-      if (view && element.getVideoPlaybackQuality?.().totalVideoFrames !== 0) {
-        paint = view.requestAnimationFrame(() => {
+      if (view) {
+        // AI modified: WebKit may count the paused frame after seeked without another video callback.
+        const checkPresentation = () => {
+          if (element.getVideoPlaybackQuality?.().totalVideoFrames === 0) {
+            paint = view.requestAnimationFrame(checkPresentation)
+            return
+          }
           paint = view.requestAnimationFrame(() => resolve())
-        })
+        }
+        paint = view.requestAnimationFrame(checkPresentation)
         element.ownerDocument.addEventListener('visibilitychange', () => {
-          if (element.ownerDocument.hidden) resolve()
+          if (element.ownerDocument.hidden && element.getVideoPlaybackQuality?.().totalVideoFrames !== 0) resolve()
         }, options)
       }
       timeout = setTimeout(() => reject(new GVideoError('RENDER_ERROR', 'No frame was presented within 5 seconds')), 5000)

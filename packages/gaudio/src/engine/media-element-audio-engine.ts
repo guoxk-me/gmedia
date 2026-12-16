@@ -9,11 +9,11 @@ import type {
   PreloadMode,
   TimeRange,
 } from './audio-engine-types'
+import { mediaTimeRanges } from '@guoxk/media-core'
 import { AudioAnalyzer } from '../analysis/audio-analyzer'
 import { GAudioError } from '../errors/errors'
 import { EventEmitter } from '../events/event-emitter'
 import { mediaElementError } from './media-element-errors'
-import { mediaTimeRanges } from './media-element-ranges'
 
 interface ActiveSourceSession {
   source: AudioSource

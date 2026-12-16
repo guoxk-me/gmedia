@@ -72,4 +72,29 @@ describe('eventEmitter', () => {
     emitter.emit('ended', undefined)
     expect(calls).toBe(1)
   })
+
+  it('visits listeners added during dispatch and skips removed listeners', () => {
+    const emitter = new EventEmitter<TestEvents>()
+    const calls: string[] = []
+    const removed = () => calls.push('removed')
+    emitter.once('ended', () => {
+      emitter.off('ended', removed)
+      emitter.on('ended', () => calls.push('added'))
+    })
+    emitter.on('ended', removed)
+
+    emitter.emit('ended', undefined)
+    expect(calls).toEqual(['added'])
+  })
+
+  it('propagates listener exceptions synchronously before notifying siblings', () => {
+    const emitter = new EventEmitter<TestEvents>()
+    const failure = new Error('listener failed')
+    let hasRun = false
+    emitter.on('ended', () => { throw failure })
+    emitter.on('ended', () => { hasRun = true })
+
+    expect(() => emitter.emit('ended', undefined)).toThrow(failure)
+    expect(hasRun).toBe(false)
+  })
 })

@@ -65,4 +65,8 @@ describe('resolveAudioProtocol', () => {
   it('uses the media engine for sources without routing hints', () => {
     expect(resolveAudioProtocol(new BlobAudioSource(new Blob()))).toBe('media')
   })
+
+  it('rejects malformed URLs when no protocol hint takes precedence', () => {
+    expect(() => resolveAudioProtocol(new HttpAudioSource('https://['))).toThrow(TypeError)
+  })
 })

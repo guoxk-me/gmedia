@@ -1,8 +1,11 @@
+import { EventListeners } from '@guoxk/media-core'
+
 type EventHandler<Payload> = (payload: Payload) => void
 
 /** A small strongly typed event emitter keyed by an event-to-payload map. */
 export class EventEmitter<Events extends object> {
-  private readonly handlers = new Map<keyof Events, Set<EventHandler<Events[keyof Events]>>>()
+  // AI modified: retain the public emitter API while sharing subscription management.
+  private readonly handlers = new EventListeners<Events>({ mode: 'live' })
 
   /**
    * Registers an event listener.
@@ -12,13 +15,7 @@ export class EventEmitter<Events extends object> {
    * @returns A function that removes this listener.
    */
   on<EventName extends keyof Events>(eventName: EventName, handler: EventHandler<Events[EventName]>): () => void {
-    const existingHandlers = this.handlers.get(eventName) ?? new Set<EventHandler<Events[keyof Events]>>()
-    existingHandlers.add(handler as EventHandler<Events[keyof Events]>)
-    this.handlers.set(eventName, existingHandlers)
-
-    return () => {
-      this.off(eventName, handler)
-    }
+    return this.handlers.on(eventName, handler)
   }
 
   /**
@@ -29,13 +26,7 @@ export class EventEmitter<Events extends object> {
    * @returns A function that removes this listener before it runs.
    */
   once<EventName extends keyof Events>(eventName: EventName, handler: EventHandler<Events[EventName]>): () => void {
-    const removeListener = this.on(eventName, (payload) => {
-      // AI modified: remove before invoking so re-entrant emits cannot call once listeners twice.
-      removeListener()
-      handler(payload)
-    })
-
-    return removeListener
+    return this.handlers.once(eventName, handler)
   }
 
   /**
@@ -45,8 +36,7 @@ export class EventEmitter<Events extends object> {
    * @param handler Listener reference originally passed to {@link on}.
    */
   off<EventName extends keyof Events>(eventName: EventName, handler: EventHandler<Events[EventName]>): void {
-    const existingHandlers = this.handlers.get(eventName)
-    existingHandlers?.delete(handler as EventHandler<Events[keyof Events]>)
+    this.handlers.off(eventName, handler)
   }
 
   /**
@@ -56,15 +46,7 @@ export class EventEmitter<Events extends object> {
    * @param payload Payload delivered to every current listener.
    */
   emit<EventName extends keyof Events>(eventName: EventName, payload: Events[EventName]): void {
-    const existingHandlers = this.handlers.get(eventName)
-
-    if (!existingHandlers) {
-      return
-    }
-
-    for (const handler of existingHandlers) {
-      handler(payload)
-    }
+    this.handlers.emit(eventName, payload)
   }
 
   /**
@@ -73,11 +55,6 @@ export class EventEmitter<Events extends object> {
    * @param eventName Optional event name. When omitted, every listener is removed.
    */
   clear<EventName extends keyof Events>(eventName?: EventName): void {
-    if (eventName !== undefined) {
-      this.handlers.delete(eventName)
-      return
-    }
-
-    this.handlers.clear()
+    this.handlers.clear(eventName)
   }
 }

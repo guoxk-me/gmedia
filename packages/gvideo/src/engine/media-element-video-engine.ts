@@ -1,11 +1,11 @@
 import type { VideoSource } from '../source/video-source'
 import type { VideoEngine, VideoEngineEvents } from './video-engine'
 import type { PreloadMode, TimeRange, VideoFormatSupport, VideoMetadata } from './video-engine-types'
+import { mediaTimeRanges } from '@guoxk/media-core'
 import { GVideoError } from '../errors/errors'
 import { EventEmitter } from '../events/event-emitter'
 import { needsFramePresentation, waitForFramePresentation } from '../rendering/frame-presentation'
 import { mediaElementError } from './media-element-errors'
-import { mediaTimeRanges } from './media-element-ranges'
 
 interface ActiveSourceSession {
   source: VideoSource

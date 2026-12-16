@@ -7,10 +7,12 @@
 | [@guoxk/gaudio](GAUDIO.md) | 音频播放、播放列表、音频分析和自适应流 | 原 `gaudio`，已迁移 |
 | [@guoxk/gvideo](docs/gvideo/README.md) | 视频播放、Canvas 绘制、截图和批量缩略图 | 已迁移 |
 | [@guoxk/gplayer-vue](packages/gplayer-vue/README.md) | 自带控件、字幕和样式的 Vue 3 播放器 | 原 `@guoxk/gplayer` 组件，已迁移 |
-| [@guoxk/media-core](packages/media-core) | 预留音视频共享能力 | 私有工作区骨架 |
-| [@guoxk/gplayer](packages/gplayer) | 预留与框架无关的播放器控制层 | 私有工作区骨架 |
+| [@guoxk/media-core](packages/media-core) | 事件订阅、协议识别、媒体时间区间和错误码 | 私有工作区包 |
+| [@guoxk/gplayer](packages/gplayer/README.md) | 与框架无关的播放控制、进度和状态订阅 | 私有工作区包 |
 
-两个骨架包只提供空入口，不参与当前播放流程。Vue 组件沿用已有实现，保留 `GVideo`、`GPlayer` 和插件导出。历史 npm 版本与本仓库的工作区包名分别管理，使用前请核对版本。
+`gaudio` 和 `gvideo` 在构建时将 `media-core` 的实现打入各自的产物，使用者无需单独安装。两个库各自保留公开类型、错误类和事件派发策略。
+
+`gplayer` 接收已有的 `AudioPlayer` 或 `VideoPlayer`，不依赖 Vue。`gplayer-vue` 通过 `gplayer` 控制 `gvideo`，组件保留 `GVideo`、`GPlayer`、插件导出和毫秒时间单位。两个内部实现都随组件打包，应用无需额外安装。历史 npm 版本与本仓库的工作区包名分别管理，使用前请核对版本。
 
 ## 本地开发
 
@@ -33,7 +35,7 @@ Vue Demo 默认使用 [8 秒测试流](packages/gvideo-examples/public/streams)�
 
 ## 迁移现有应用
 
-在本工作区中用 `workspace:*` 引用库。外部项目可先执行 `pnpm --filter @guoxk/gplayer-vue build` 和 `pnpm --filter @guoxk/gplayer-vue pack`，再安装生成的本地压缩包。其他库同理。
+在本工作区中用 `workspace:*` 引用库。外部项目可先执行 `pnpm exec turbo run build --filter=@guoxk/gplayer-vue` 和 `pnpm --filter @guoxk/gplayer-vue pack`，再安装生成的本地压缩包。其他库同理。
 
 ```ts
 import { AudioPlayer } from '@guoxk/gaudio'
@@ -59,7 +61,7 @@ pnpm test:browser:core
 DOCS_E2E_USE_EXISTING_BUILD=true pnpm run e2e
 ```
 
-单元测试覆盖音频库、音频文档和视频库。覆盖率门槛沿用音频库配置。后三条命令依次检查视频与 Vue 示例、音频内核和音频文档。发布和部署均由手动工作流控制。
+单元测试覆盖共享内核、控制层、音频库、音频文档和视频库。覆盖率统计涵盖共享内核、控制层和音频库，音频库沿用原有门槛。后三条命令依次检查控制层及视频与 Vue 示例、音频内核和音频文档。发布和部署均由手动工作流控制。
 
 ## 独立发布
 
