@@ -16,7 +16,6 @@
     "@nuxt/eslint": "catalog:",
     "@nuxt/icon": "catalog:",
     "@nuxt/image": "catalog:",
-    "@nuxtjs/robots": "catalog:",
     "@nuxtjs/tailwindcss": "catalog:",
     "@vueuse/nuxt": "catalog:",
     "dashjs": "catalog:player",
