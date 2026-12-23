@@ -60,7 +60,7 @@ patchedDependencies:
 
 # AI modified: share common tools while retaining each existing player's tested compiler and SDK versions.
 catalog:
-  '@antfu/eslint-config': '^9.5.1'
+  '@antfu/eslint-config': '^10.0.0'
   '@arethetypeswrong/core': '^0.18.5'
   '@axe-core/playwright': '^4.14.1'
   '@eslint/js': '^10.0.0'
