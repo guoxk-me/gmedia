@@ -1,5 +1,7 @@
 # GMedia
 
+<img src="docs/brand/logo.svg" width="64" height="64" alt="" />
+
 浏览器音视频工具与 Vue 播放器组件库。使用 pnpm workspace 和 Turborepo 管理，克隆一次即可开发全部项目。
 
 | 包 | 用途 | 状态 |
