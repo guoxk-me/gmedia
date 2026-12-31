@@ -80,7 +80,7 @@ catalog:
   '@tailwindcss/vite': '^4.3.5'
   '@types/node': '^24.19.5'
   '@types/three': '^0.187.0'
-  '@vitejs/plugin-vue': '6.0.7'
+  '@vitejs/plugin-vue': '6.1.1'
   '@vitest/coverage-v8': '4.1.12'
   '@vueuse/core': '^14.4.0'
   '@vueuse/nuxt': '^14.2.1'
